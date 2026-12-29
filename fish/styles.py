@@ -63,6 +63,11 @@ def style_id_ok(style_id: str) -> bool:
     return bool(_STYLE_ID.fullmatch(style_id)) and style_id != NORMAL
 
 
+def has_brackets(direction: str) -> bool:
+    """True when *direction* holds a bracket, which would end the token it is sent in."""
+    return "[" in direction or "]" in direction
+
+
 def style_rows(table: object) -> dict[str, dict[str, str]]:
     """Valid style rows from settings. Bad rows are dropped."""
     if not isinstance(table, dict):
@@ -74,7 +79,7 @@ def style_rows(table: object) -> dict[str, dict[str, str]]:
             continue
         label = str(raw.get("label") or style_id).strip() or style_id
         direction = str(raw.get("direction") or "").strip()
-        if not direction or "[" in direction or "]" in direction:
+        if not direction or has_brackets(direction):
             continue
         rows[style_id] = {"label": label, "direction": direction}
     return rows
@@ -200,10 +205,7 @@ def override_rows(raw: object) -> dict[str, dict[str, str]]:
         kept = {
             str(style_id).strip().lower(): str(direction).strip()
             for style_id, direction in styles.items()
-            if str(style_id).strip()
-            and str(direction).strip()
-            and "[" not in str(direction)
-            and "]" not in str(direction)
+            if str(style_id).strip() and str(direction).strip() and not has_brackets(str(direction))
         }
         if kept:
             out[str(persona_id)] = kept

@@ -2,7 +2,7 @@
 
 MiraSpeak module. Adds the Piper voice engine: local English voices that run on the CPU. Download one speaker at a time from the module page.
 
-It needs MiraSpeak with module API 1, engine modules (`voice_engine`), and per-module packages (CetiModule 0.3.0 or later).
+It needs MiraSpeak with module API 1, engine modules (`voice_engine`), per-module packages, and page tabs (CetiModule 0.4.0 or later).
 
 ## Install
 
@@ -12,13 +12,13 @@ https://github.com/miramocha/MiraSpeak-modules/tree/v0.3.0/piper
 
 The link sets the tag and the folder.
 
-It asks for **voice engine** and **network**. It also installs these Python packages into its own folder:
+It asks for **voice engine**, **network**, and **speak** (for Test on a voice). It also installs these Python packages into its own folder:
 - `piper-tts` 1.8.0
 - `pathvalidate` 3.3.1
 
 The download from PyPI is about 33 MB. A Python module runs inside MiraSpeak with the same access as the app.
 
-Then open **Voice Engines → In-App** and pick **Piper** in the Engine list, the same place the built-in Piper was. Pick a voice and press **Download**. MiraSpeak adds its own speech cache and generate-ahead settings under the page.
+Then open **Voice engines → Piper**. Pick a voice and press **Download**. MiraSpeak adds its own speech cache and generate-ahead settings under the page.
 
 ## Coming from the built-in Piper
 

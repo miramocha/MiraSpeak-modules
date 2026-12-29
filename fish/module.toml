@@ -1,6 +1,6 @@
 id = "fish"
 name = "Fish Voice"
-version = "0.1.0"
+version = "0.2.0"
 api = 1
 entry = "main:FishModule"
 description = "Fish Audio speech through an OpenAI-compatible /audio/speech endpoint, with Drama directions."

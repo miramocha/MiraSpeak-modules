@@ -21,15 +21,16 @@ from .engine import (
     voice_installed,
 )
 
+TEST = "Test"
 REMOVE = "Remove"
+TAB = "Voices"
 LICENSE_NOTE = (
-    "CPU only. Each voice keeps the license published with its files. "
+    "Runs on the CPU. Each voice keeps the license published with its files. "
     "Piper itself is GPL-3.0-or-later."
 )
 NO_VOICES = ui.Empty(
     "No Piper voices yet",
-    action="download",
-    action_label="Download",
+    "Pick one below and download it.",
     art="list",
 )
 
@@ -49,21 +50,22 @@ class PiperModule(Module):
         return ui.Page(
             sections=(
                 ui.Section(
-                    "Voices",
+                    "Installed voices",
+                    (ui.Rows("installed", row_actions=(TEST, REMOVE), when_empty=NO_VOICES),),
+                    tab=TAB,
+                ),
+                ui.Section(
+                    "Add a voice",
                     (
                         ui.Choice("voice", "Voice", default=DEFAULT_VOICE_ID),
-                        ui.Button("download", "Download"),
-                        ui.Button("refresh", "Refresh list"),
-                        ui.Button("cancel", "Cancel", enabled=False),
+                        ui.Button("download", "Download", beside=True),
+                        ui.Button("refresh", "Refresh list", beside=True),
+                        ui.Button("cancel", "Cancel", beside=True, visible=False),
+                        ui.Progress("progress", "Download", percent=True, visible=False),
                         ui.Status("status"),
-                        ui.Rows(
-                            "installed",
-                            "Installed",
-                            row_actions=(REMOVE,),
-                            when_empty=NO_VOICES,
-                        ),
                         ui.Status("license", LICENSE_NOTE),
                     ),
+                    tab=TAB,
                 ),
             )
         )
@@ -92,8 +94,12 @@ class PiperModule(Module):
             self._refresh_index(force=True)
         elif action == "cancel":
             self._stop.set()
-        elif action == REMOVE and row is not None and 0 <= row < len(self._installed):
-            self._remove(self._installed[row][0])
+        elif row is not None and 0 <= row < len(self._installed):
+            alias = self._installed[row][0]
+            if action == TEST:
+                self._test(alias)
+            elif action == REMOVE:
+                self._remove(alias)
 
     # settings
 
@@ -158,7 +164,9 @@ class PiperModule(Module):
         self._busy = busy
         for key in ("download", "refresh", "voice"):
             self._ctx.ui.set_enabled(key, not busy)
-        self._ctx.ui.set_enabled("cancel", busy)
+        self._ctx.ui.set_visible("refresh", not busy)
+        self._ctx.ui.set_visible("cancel", busy)
+        self._ctx.ui.set_visible("progress", False)
 
     # work off the module thread
 
@@ -190,6 +198,12 @@ class PiperModule(Module):
         self._set_busy(False)
         self._status(text, tone)
 
+    def _show_progress(self, text: str, pct: int) -> None:
+        """*pct* is below 0 while the size is not known."""
+        self._status(text)
+        self._ctx.ui.set_visible("progress", pct >= 0)
+        self._ctx.ui.set_progress("progress", max(pct, 0), 100)
+
     def _progress(self):
         ctx = self._ctx
         last: dict[str, int] = {}
@@ -198,13 +212,8 @@ class PiperModule(Module):
             if last.get(name, -2) == pct:
                 return
             last[name] = pct
-            if pct < 0:
-                text = f"{name}: downloading…"
-            elif total:
-                text = f"{name}: {pct}% of {total >> 20} MB"
-            else:
-                text = f"{name}: {pct}%"
-            ctx.call_later(0, lambda: self._status(text))
+            text = f"{name} · {total >> 20} MB" if total else name
+            ctx.call_later(0, lambda: self._show_progress(text, pct))
 
         return on_progress
 
@@ -259,6 +268,14 @@ class PiperModule(Module):
             self._finish(f"Installed {result.label()}.")
 
         self._run("Downloading…", work, done)
+
+    def _test(self, alias: str) -> None:
+        try:
+            self._ctx.test_voice(ENGINE_ID, alias)
+        except ModuleError as e:
+            self._status(str(e), ui.TONE_WARNING)
+            return
+        self._status(f"Speaking a test line as {alias}")
 
     def _remove(self, alias: str) -> None:
         if not self._ctx.confirm(

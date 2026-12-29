@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from miraspeak.modules.api import Module, ModuleContext, ModuleError, ui
+import re
+from collections.abc import Mapping
+
+from miraspeak.modules.api import Module, ModuleContext, ModuleError, PersonaOption, ui
 
 from .engine import (
     API_KEY,
@@ -11,38 +14,51 @@ from .engine import (
     DRAMA_MODEL,
     ENGINE_ID,
     FORMATS,
-    S3_MODEL,
+    MODELS,
     FishAdapter,
-    model_choices,
 )
 from .styles import (
     default_style_table,
+    has_brackets,
+    is_drama_model,
     override_rows,
     style_id_ok,
     style_rows,
     voice_map,
 )
 
-REMOVE_VOICE = "Remove voice"
+TEST = "Test"
+EDIT = "Edit"
+REMOVE = "Remove"
+SAVE_VOICE = "save_voice"
+CANCEL_VOICE = "cancel_voice"
+SAVE_STYLE = "Save"
 REMOVE_STYLE = "Remove style"
-REMOVE_OVERRIDE = "Remove override"
-SAVE_STYLE = "Save style"
-SAVE_OVERRIDE = "Save override"
-ADD_VOICE = "Add voice"
-TEST = "Test line"
+ADD_STYLE = "add_style"
+VOICE_STATUS = "voice_status"
+STYLE_STATUS = "style_status"
+CONNECTION_STATUS = "connection_status"
+
+# The model choice that opens a field for any other id.
+OTHER_MODEL = "other"
+# The key of the direction every persona uses, beside the persona ids.
+EVERYONE = ""
+NO_ENGINE = "MiraSpeak has not added the engine yet."
+NO_BRACKETS = "Leave out the brackets."
+_NOT_ID = re.compile(r"[^a-z0-9]+")
 
 
 class FishModule(Module):
     def __init__(self) -> None:
         self.ctx: ModuleContext | None = None
-        self._style_id = ""
-        self._voice_alias = ""
+        self._editing = ""  # the voice whose id is in the fields
+        self._other_model = False  # Other model is picked, and its id is not typed yet
 
     def engines(self):
         return [FishAdapter]
 
     def page(self) -> ui.Page:
-        return ui.Page(sections=(*_fish_sections(), _try_section()))
+        return ui.Page(sections=(_voices(), _directions(), *_connection()))
 
     def on_start(self, ctx: ModuleContext) -> None:
         self.ctx = ctx
@@ -52,38 +68,40 @@ class FishModule(Module):
         self._sync()
 
     def on_action(self, action: str, row: int | None = None) -> None:
-        if action == ADD_VOICE:
-            self._add_voice()
-        elif action == SAVE_STYLE:
-            self._save_style()
-        elif action == SAVE_OVERRIDE:
-            self._save_override()
-        elif action == TEST:
-            self._test()
-        elif action == "pick_style" and row is not None:
-            self._pick_style(row)
-        elif action == "pick_voice" and row is not None:
-            self._pick_voice(row)
-        elif action == REMOVE_VOICE and row is not None:
-            self._remove_voice(row)
-        elif action == REMOVE_STYLE and row is not None:
-            self._remove_style(row)
-        elif action == REMOVE_OVERRIDE and row is not None:
-            self._remove_override(row)
+        if action == SAVE_VOICE:
+            self._save_voice()
+        elif action == CANCEL_VOICE:
+            self._edit_voice("")
+        elif action == ADD_STYLE:
+            self._add_style()
+        elif row is not None:
+            self._voice_action(action, row)
+
+    def on_fold(self, action: str, fold_id: str, texts: Mapping[str, str]) -> None:
+        if action == SAVE_STYLE:
+            self._save_style(fold_id, texts)
+        elif action == REMOVE_STYLE:
+            self._remove_style(fold_id)
 
     def on_value(self, key: str, value: object) -> None:
+        text = str(value).strip()
         if key == "base_url":
-            self._save(base_url=str(value).strip())
-        elif key in {"model", "custom_model"}:
-            model = str(value).strip()
-            if model:
-                self._save(model=model)
-        elif key == "response_format" and str(value) in FORMATS:
-            self._save(response_format=str(value))
+            self._save(CONNECTION_STATUS, base_url=text)
+        elif key == "model":
+            self._other_model = text == OTHER_MODEL
+            if self._other_model:
+                self._show_model(self._model())
+            else:
+                self._save(CONNECTION_STATUS, model=text)
+        elif key == "custom_model" and text:
+            self._other_model = False
+            self._save(CONNECTION_STATUS, model=text)
+        elif key == "response_format" and text in FORMATS:
+            self._save(CONNECTION_STATUS, response_format=text)
         elif key == "log_cost":
-            self._save(log_cost=bool(value))
-        elif key in {"persona", "persona_style"}:
-            self._show_override_fields()
+            self._save(CONNECTION_STATUS, log_cost=bool(value))
+
+    # settings
 
     @property
     def _ctx(self) -> ModuleContext:
@@ -91,311 +109,284 @@ class FishModule(Module):
         return self.ctx
 
     def _table(self) -> dict[str, object] | None:
+        """The engine's settings, or None before MiraSpeak has added the engine."""
         try:
             return self._ctx.engine_config(ENGINE_ID)
         except ModuleError:
             return None
 
-    def _save(self, **fields: object) -> None:
+    def _save(self, status: str, **fields: object) -> bool:
+        """Save engine settings. A refusal shows on *status*, and the answer is False."""
         try:
             self._ctx.set_engine_config(ENGINE_ID, **fields)
         except ModuleError as e:
-            self._status(str(e), ui.TONE_WARNING)
-            return
+            self._warn(status, str(e))
+            return False
+        self._say(status, "")
         self._sync()
+        return True
 
-    def _status(self, text: str, tone: str = ui.TONE_NEUTRAL) -> None:
-        self._ctx.ui.set_status("status", text, tone)
+    def _model(self) -> str:
+        return str((self._table() or {}).get("model") or DRAMA_MODEL).strip() or DRAMA_MODEL
+
+    def _voices(self) -> dict[str, str]:
+        return voice_map((self._table() or {}).get("voices"))
+
+    def _styles(self) -> dict[str, dict[str, str]]:
+        table = self._table() or {}
+        return style_rows(table.get("styles", default_style_table()))
+
+    def _personas(self) -> list[PersonaOption]:
+        try:
+            return [person for person in self._ctx.engine_personas() if not person.vacant]
+        except ModuleError:
+            return []
+
+    # page
+
+    def _say(self, status: str, text: str) -> None:
+        self._ctx.ui.set_status(status, text)
+
+    def _warn(self, status: str, text: str) -> None:
+        self._ctx.ui.set_status(status, text, ui.TONE_WARNING)
+
+    def _text(self, key: str) -> str:
+        return str(self._ctx.values.get(key) or "").strip()
+
+    def _confirmed(self, text: str, *, accept: str, decline: str) -> bool:
+        return self._ctx.confirm(text, accept=accept, decline=decline)
 
     def _sync(self) -> None:
-        if self.ctx is None:
-            return
-        table = self._table()
+        table = self._table() if self.ctx is not None else None
         if table is None:
             return
-        model = str(table.get("model") or DRAMA_MODEL).strip() or DRAMA_MODEL
-        self._ctx.ui.set("base_url", str(table.get("base_url") or DEFAULT_URL))
-        self._ctx.ui.set_options("model", [(item.id, item.label) for item in model_choices(model)])
-        self._ctx.ui.set("model", model)
-        known = {item.id for item in model_choices("")}
-        self._ctx.ui.set("custom_model", "" if model in known else model)
-        self._ctx.ui.set("response_format", str(table.get("response_format") or DEFAULT_FORMAT))
-        self._ctx.ui.set("log_cost", bool(table.get("log_cost")))
-        voices = voice_map(table.get("voices"))
-        self._ctx.ui.set_rows("voices", [f"{alias} · {voice}" for alias, voice in voices.items()])
-        raw_styles = table.get("styles")
-        styles = style_rows(default_style_table() if raw_styles is None else raw_styles)
-        self._ctx.ui.set_rows(
-            "styles",
-            [
-                f"{row['label']} · {style_id} · {row['direction']}"
-                for style_id, row in styles.items()
-            ],
-        )
-        self._fill_personas(styles)
-        self._show_overrides(table)
+        page = self._ctx.ui
+        page.set("base_url", str(table.get("base_url") or DEFAULT_URL))
+        page.set("response_format", str(table.get("response_format") or DEFAULT_FORMAT))
+        page.set("log_cost", bool(table.get("log_cost")))
+        self._show_model(self._model())
+        page.set_rows("voices", [f"{name} · {voice}" for name, voice in self._voices().items()])
+        self._show_styles(override_rows(table.get("persona_directions")))
 
-    def _fill_personas(self, styles: dict[str, dict[str, str]]) -> None:
-        try:
-            people = self._ctx.engine_personas()
-        except ModuleError:
-            people = ()
-        self._ctx.ui.set_options(
-            "persona", [(person.id, person.name) for person in people if not person.vacant]
-        )
-        self._ctx.ui.set_options(
-            "persona_style", [(style_id, row["label"]) for style_id, row in styles.items()]
-        )
+    def _show_model(self, model: str) -> None:
+        listed = model in {item.id for item in MODELS}
+        other = self._other_model or not listed
+        page = self._ctx.ui
+        page.set("model", OTHER_MODEL if other else model)
+        page.set("custom_model", "" if listed else model)
+        page.set_visible("custom_model", other)
+        for key in ("styles", "style_label", "style_direction", ADD_STYLE, STYLE_STATUS):
+            page.set_visible(key, is_drama_model(model))
 
-    def _show_overrides(self, table: dict[str, object]) -> None:
-        rows = []
-        for persona_id, styles in override_rows(table.get("persona_directions")).items():
-            for style_id, direction in styles.items():
-                rows.append(f"{persona_id} · {style_id} · {direction}")
-        self._ctx.ui.set_rows("overrides", rows)
-        self._show_override_fields()
+    def _show_styles(self, overrides: dict[str, dict[str, str]]) -> None:
+        people = self._personas()
+        folds = []
+        for style_id, row in self._styles().items():
+            own = {p.id: overrides.get(p.id, {}).get(style_id, "") for p in people}
+            names = [p.name for p in people if own[p.id]]
+            texts = [ui.FoldText(EVERYONE, "Everyone", row["direction"])]
+            texts += [ui.FoldText(p.id, p.name, own[p.id], "Same as everyone") for p in people]
+            folds.append(
+                ui.Fold(style_id, row["label"], row["direction"], _differs(names), tuple(texts))
+            )
+        self._ctx.ui.set_folds("styles", folds)
 
-    def _show_override_fields(self) -> None:
-        table = self._table() or {}
-        persona = str(self._ctx.values.get("persona") or "")
-        style = str(self._ctx.values.get("persona_style") or "")
-        current = override_rows(table.get("persona_directions")).get(persona, {}).get(style, "")
-        self._ctx.ui.set("persona_direction", current)
+    # voices
 
-    def _add_voice(self) -> None:
-        alias = str(self._ctx.values.get("voice_alias") or "").strip()
-        voice = str(self._ctx.values.get("voice_id") or "").strip()
-        if not alias or not voice:
-            self._status("Enter an alias and a voice id.", ui.TONE_WARNING)
+    def _voice_action(self, action: str, row: int) -> None:
+        names = list(self._voices())
+        if not 0 <= row < len(names):
             return
-        table = self._table()
-        if table is None:
-            self._status("MiraSpeak has not added the engine yet.", ui.TONE_WARNING)
-            return
-        voices = voice_map(table.get("voices"))
-        voices[alias] = voice
+        if action == TEST:
+            self._test_voice(names[row])
+        elif action == EDIT:
+            self._edit_voice(names[row])
+        elif action == REMOVE:
+            self._remove_voice(names[row])
+
+    def _test_voice(self, name: str) -> None:
         try:
-            self._ctx.set_engine_config(ENGINE_ID, voices=voices)
+            self._ctx.test_voice(ENGINE_ID, name)
         except ModuleError as e:
-            self._status(str(e), ui.TONE_WARNING)
+            self._warn(VOICE_STATUS, str(e))
             return
-        self._status(f"Saved {alias}.")
-        self._sync()
+        self._say(VOICE_STATUS, f"Speaking a test line as {name}")
 
-    def _save_style(self) -> None:
-        style_id = str(self._ctx.values.get("style_id") or "").strip().lower()
-        label = str(self._ctx.values.get("style_label") or "").strip() or style_id
-        direction = str(self._ctx.values.get("style_direction") or "").strip()
-        if not style_id_ok(style_id) or not direction:
-            self._status("Enter a style id and a direction.", ui.TONE_WARNING)
+    def _edit_voice(self, name: str) -> None:
+        """Put *name* in the fields, or empty them for a new voice.
+
+        The name stays as it is: personas and presets find the voice by it.
+        """
+        self._editing = name
+        page = self._ctx.ui
+        page.set("voice_alias", name)
+        page.set("voice_id", self._voices().get(name, ""))
+        page.set_enabled("voice_alias", not name)
+        page.set_label(SAVE_VOICE, "Save voice" if name else "Add voice")
+        page.set_visible(CANCEL_VOICE, bool(name))
+        self._say(VOICE_STATUS, "")
+
+    def _save_voice(self) -> None:
+        name = self._editing or self._text("voice_alias")
+        voice = self._text("voice_id")
+        if not name or not voice:
+            self._warn(VOICE_STATUS, "Enter a name and a voice id.")
             return
-        if "[" in direction or "]" in direction:
-            self._status("A direction cannot contain brackets.", ui.TONE_WARNING)
+        if self._table() is None:
+            self._warn(VOICE_STATUS, NO_ENGINE)
             return
-        table = self._table()
-        if table is None:
+        voices = self._voices()
+        if name in voices and not self._editing:
+            self._warn(VOICE_STATUS, "Another voice has that name.")
             return
-        styles = style_rows(table.get("styles"))
+        if self._save(VOICE_STATUS, voices={**voices, name: voice}):
+            self._edit_voice("")
+            self._say(VOICE_STATUS, f"Saved {name}")
+
+    def _remove_voice(self, name: str) -> None:
+        if not self._confirmed(f"Remove {name}?", accept="Remove voice", decline="Keep voice"):
+            return
+        kept = {alias: voice for alias, voice in self._voices().items() if alias != name}
+        if self._save(VOICE_STATUS, voices=kept):
+            if self._editing == name:
+                self._edit_voice("")
+            self._say(VOICE_STATUS, f"Removed {name}")
+
+    # directions
+
+    def _add_style(self) -> None:
+        label, direction = self._text("style_label"), self._text("style_direction")
+        style_id = _NOT_ID.sub("_", label.lower()).strip("_")
+        styles = self._styles()
+        if not label or not direction:
+            problem = "Enter a style and its direction."
+        elif not style_id_ok(style_id):
+            problem = "Start the style's name with a letter from a to z, and keep it short."
+        elif style_id in styles:
+            problem = "That style is already there."
+        elif has_brackets(direction):
+            problem = NO_BRACKETS
+        elif self._table() is None:
+            problem = NO_ENGINE
+        else:
+            problem = ""
+        if problem:
+            self._warn(STYLE_STATUS, problem)
+            return
         styles[style_id] = {"label": label, "direction": direction}
-        self._save(styles=styles)
-        self._status(f"Saved {label}.")
+        if self._save(STYLE_STATUS, styles=styles):
+            self._ctx.ui.set("style_label", "")
+            self._ctx.ui.set("style_direction", "")
+            self._say(STYLE_STATUS, f"Added {label}")
 
-    def _save_override(self) -> None:
-        persona = str(self._ctx.values.get("persona") or "").strip()
-        style = str(self._ctx.values.get("persona_style") or "").strip()
-        direction = str(self._ctx.values.get("persona_direction") or "").strip()
-        if not persona or not style or not direction:
-            self._status("Pick a persona and a style, then enter a direction.", ui.TONE_WARNING)
+    def _save_style(self, style_id: str, texts: Mapping[str, str]) -> None:
+        """Save the shared direction and each persona's own. An empty one uses the shared one."""
+        styles = self._styles()
+        if style_id not in styles:
             return
-        if "[" in direction or "]" in direction:
-            self._status("A direction cannot contain brackets.", ui.TONE_WARNING)
+        said = {key: text.strip() for key, text in texts.items()}
+        shared = said.pop(EVERYONE, "")
+        if not shared:
+            self._warn(STYLE_STATUS, "Enter a direction for everyone.")
             return
-        table = self._table()
-        if table is None:
+        if has_brackets(shared) or any(has_brackets(text) for text in said.values()):
+            self._warn(STYLE_STATUS, NO_BRACKETS)
             return
-        overrides = override_rows(table.get("persona_directions"))
-        overrides.setdefault(persona, {})[style] = direction
-        self._save(persona_directions=overrides)
-        self._status("Saved the persona direction.")
+        label = styles[style_id]["label"]
+        styles[style_id] = {"label": label, "direction": shared}
+        overrides = override_rows((self._table() or {}).get("persona_directions"))
+        for persona_id, text in said.items():
+            overrides.setdefault(persona_id, {})[style_id] = text
+        if self._save(STYLE_STATUS, styles=styles, persona_directions=override_rows(overrides)):
+            self._say(STYLE_STATUS, f"Saved {label}")
 
-    def _pick_style(self, row: int) -> None:
-        table = self._table() or {}
-        styles = list(style_rows(table.get("styles")).items())
-        if not 0 <= row < len(styles):
+    def _remove_style(self, style_id: str) -> None:
+        styles = self._styles()
+        if style_id not in styles:
             return
-        style_id, info = styles[row]
-        self._style_id = style_id
-        self._ctx.ui.set("style_id", style_id)
-        self._ctx.ui.set("style_label", info["label"])
-        self._ctx.ui.set("style_direction", info["direction"])
-
-    def _pick_voice(self, row: int) -> None:
-        table = self._table() or {}
-        voices = list(voice_map(table.get("voices")).items())
-        if not 0 <= row < len(voices):
+        label = styles[style_id]["label"]
+        if not self._confirmed(
+            f"Remove {label}, with each persona's direction for it?",
+            accept="Remove style",
+            decline="Keep style",
+        ):
             return
-        alias, voice = voices[row]
-        self._voice_alias = alias
-        self._ctx.ui.set("voice_alias", alias)
-        self._ctx.ui.set("voice_id", voice)
-
-    def _remove_voice(self, row: int) -> None:
-        table = self._table() or {}
-        voices = list(voice_map(table.get("voices")).items())
-        if 0 <= row < len(voices):
-            self._drop_voice(voices, row)
-
-    def _remove_style(self, row: int) -> None:
-        table = self._table() or {}
-        styles = list(style_rows(table.get("styles")).items())
-        if 0 <= row < len(styles):
-            self._drop_style(styles, row)
-
-    def _remove_override(self, row: int) -> None:
-        table = self._table() or {}
-        overrides = [
-            (persona_id, style_id)
-            for persona_id, mapped in override_rows(table.get("persona_directions")).items()
-            for style_id in mapped
-        ]
-        if 0 <= row < len(overrides):
-            self._drop_override(overrides, row)
-
-    def _drop_voice(self, voices: list[tuple[str, str]], row: int) -> None:
-        alias = voices[row][0]
-        kept = {name: voice for name, voice in voices if name != alias}
-        try:
-            self._ctx.set_engine_config(ENGINE_ID, voices=kept)
-        except ModuleError as e:
-            self._status(str(e), ui.TONE_WARNING)
-            return
-        self._voice_alias = ""
-        self._status(f"Removed {alias}.")
-        self._sync()
-
-    def _drop_style(self, styles: list[tuple[str, dict[str, str]]], row: int) -> None:
-        style_id = styles[row][0]
-        kept = {key: value for key, value in styles if key != style_id}
-        self._save(styles=kept)
-        self._style_id = ""
-        self._status(f"Removed {style_id}.")
-
-    def _drop_override(self, overrides: list[tuple[str, str]], row: int) -> None:
-        persona_id, style_id = overrides[row]
-        table = self._table() or {}
-        kept = override_rows(table.get("persona_directions"))
-        kept.get(persona_id, {}).pop(style_id, None)
-        if persona_id in kept and not kept[persona_id]:
-            kept.pop(persona_id)
-        self._save(persona_directions=kept)
-        self._status("Removed the persona direction.")
-
-    def _test(self) -> None:
-        try:
-            self._ctx.speak("This is a test of the Fish Voice.")
-        except ModuleError as e:
-            self._status(str(e), ui.TONE_WARNING)
-            return
-        self._status("Speaking a test line.")
+        styles = self._styles()
+        styles.pop(style_id, None)
+        overrides = override_rows((self._table() or {}).get("persona_directions"))
+        for own in overrides.values():
+            own.pop(style_id, None)
+        if self._save(STYLE_STATUS, styles=styles, persona_directions=override_rows(overrides)):
+            self._say(STYLE_STATUS, f"Removed {label}")
 
 
-def _fish_sections() -> tuple[ui.Section, ...]:
-    return (
-        ui.Section(
-            "Endpoint",
-            (
-                ui.Text(
-                    "base_url",
-                    "Base URL",
-                    default=DEFAULT_URL,
-                    placeholder="https://openrouter.ai/api/v1",
-                    mono=True,
-                ),
-                ui.Secret(API_KEY, "API key"),
-                ui.Choice(
-                    "model",
-                    "Model",
-                    options=(
-                        (S3_MODEL, "Fish S3 Pro"),
-                        (DRAMA_MODEL, "Fish Drama 3"),
-                    ),
-                    default=DRAMA_MODEL,
-                ),
-                ui.Text(
-                    "custom_model",
-                    "Custom model",
-                    placeholder="Provider model id",
-                    mono=True,
-                ),
-                ui.Choice(
-                    "response_format",
-                    "Audio format",
-                    options=(("pcm", "PCM"), ("mp3", "MP3")),
-                    default=DEFAULT_FORMAT,
-                ),
-                ui.Toggle("log_cost", "Log request cost"),
-            ),
+def _differs(names: list[str]) -> str:
+    """Who has a direction of their own, for the end of a style's row."""
+    if not names:
+        return ""
+    return f"{names[0]} differs" if len(names) == 1 else f"{len(names)} personas differ"
+
+
+def _voices() -> ui.Section:
+    empty = ui.Empty("No voices yet", "Add one from its Fish Audio voice id.", art="list")
+    return ui.Section(
+        "",
+        (
+            ui.Rows("voices", row_actions=(TEST, EDIT, REMOVE), when_empty=empty),
+            ui.Text("voice_alias", "Name", placeholder="Natsuki"),
+            ui.Text("voice_id", "Voice id", placeholder="Fish voice id", mono=True, beside=True),
+            ui.Button(SAVE_VOICE, "Add voice", beside=True),
+            ui.Button(CANCEL_VOICE, "Cancel", beside=True, visible=False),
+            ui.Status(VOICE_STATUS),
         ),
-        ui.Section(
-            "Voices",
-            (
-                ui.Text("voice_alias", "Alias", placeholder="natsuki"),
-                ui.Text(
-                    "voice_id",
-                    "Voice id",
-                    placeholder="Fish voice id",
-                    mono=True,
-                ),
-                ui.Button(ADD_VOICE, "Add voice"),
-                ui.Rows(
-                    "voices",
-                    "Voices",
-                    row_actions=(REMOVE_VOICE,),
-                    click="pick_voice",
-                ),
-            ),
-        ),
-        ui.Section(
-            "Drama directions",
-            (
-                ui.Rows(
-                    "styles",
-                    "Styles",
-                    row_actions=(REMOVE_STYLE,),
-                    click="pick_style",
-                ),
-                ui.Text("style_id", "Style id", placeholder="teasing"),
-                ui.Text("style_label", "Label", placeholder="Teasing"),
-                ui.Text(
-                    "style_direction",
-                    "Direction",
-                    placeholder="playful, teasing, cheeky",
-                ),
-                ui.Button(SAVE_STYLE, "Save style"),
-            ),
-        ),
-        ui.Section(
-            "Persona directions",
-            (
-                ui.Choice("persona", "Persona"),
-                ui.Choice("persona_style", "Style"),
-                ui.Text("persona_direction", "Direction"),
-                ui.Button(SAVE_OVERRIDE, "Save override"),
-                ui.Rows(
-                    "overrides",
-                    "Overrides",
-                    row_actions=(REMOVE_OVERRIDE,),
-                ),
-            ),
-        ),
+        tab="Voices",
     )
 
 
-def _try_section() -> ui.Section:
+def _directions() -> ui.Section:
     return ui.Section(
-        "Try",
+        "",
         (
-            ui.Button(TEST, "Test line", speaks=True),
-            ui.Status("status"),
+            ui.Folds("styles", "How Drama 3 acts each style", (SAVE_STYLE, REMOVE_STYLE)),
+            ui.Text("style_label", "New style", placeholder="Sleepy"),
+            ui.Text("style_direction", "Direction", placeholder="sleepy, mumbling", beside=True),
+            ui.Button(ADD_STYLE, "Add style", beside=True),
+            ui.Status(STYLE_STATUS),
+        ),
+        tab="Directions",
+    )
+
+
+def _connection() -> tuple[ui.Section, ...]:
+    models = (*((item.id, item.label) for item in MODELS), (OTHER_MODEL, "Other model…"))
+    formats = (("pcm", "PCM (starts sooner)"), ("mp3", "MP3 (waits for the whole line)"))
+    return (
+        ui.Section(
+            "",
+            (
+                ui.Secret(API_KEY, "API key"),
+                ui.Choice("model", "Model", models, DRAMA_MODEL),
+                ui.Text(
+                    "custom_model",
+                    "Model id",
+                    placeholder="Provider model id",
+                    mono=True,
+                    beside=True,
+                    visible=False,
+                ),
+                ui.Status(CONNECTION_STATUS),
+            ),
+            tab="Connection",
+        ),
+        ui.Section(
+            "Advanced",
+            (
+                ui.Text("base_url", "Base URL", DEFAULT_URL, DEFAULT_URL, mono=True),
+                ui.Choice("response_format", "Audio format", formats, DEFAULT_FORMAT),
+                ui.Toggle("log_cost", "Write the cost of each request to the log"),
+            ),
+            tab="Connection",
+            folded=True,
+            line="Base URL, audio format, and cost log",
         ),
     )
