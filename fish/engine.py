@@ -54,6 +54,7 @@ from .speech import (
     pcm_rate,
 )
 from .styles import (
+    DEFAULT_VOICES,
     DRAMA_MODEL,
     NORMAL,
     S3_FREE_MODEL,
@@ -133,7 +134,7 @@ class FishAdapter(Adapter):
     usage_unit = "bytes"
     cache_version = "speech1"
     default_config = {
-        "voices": {},
+        "voices": dict(DEFAULT_VOICES),
         "synth_ahead": 1,
         "cache": False,
         "cache_read": True,

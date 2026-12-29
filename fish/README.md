@@ -22,7 +22,7 @@ Then open **Voice engines → Fish Voice**. Under **Connection**, pick the servi
 
 Each service keeps its own key. Voices, directions, and the usage meter are shared, and the same Fish voice id works on Fish Audio and OpenRouter.
 
-Example Fish voice id: `93b713ce8b9c4509a11334da8a6b5d44`.
+A new install starts with seven voices: Sultry Confidante, Cute anime girl, Anime, Anime Girl Voice, Confident Baddie, Sarcastic Goth Girl, and Confident AI Friend. Remove the ones you don't want. A saved voice list is never changed.
 
 ## Models
 

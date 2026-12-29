@@ -53,6 +53,18 @@ _SOUND = re.compile(
 _SOUND_WORDS = 3
 
 
+# The voices a new install starts with: name → Fish voice id.
+DEFAULT_VOICES = {
+    "Sultry Confidante": "93b713ce8b9c4509a11334da8a6b5d44",
+    "Cute anime girl": "1df12c4bb692423283fde2bdc7f84093",
+    "Anime": "ba0b46292c6243afb5c722b5e81fb752",
+    "Anime Girl Voice": "7e63bf5f79cc40b58383a1eae28f71c4",
+    "Confident Baddie": "e0c73858fa624dec8c2b84d4df6f126d",
+    "Sarcastic Goth Girl": "c7f5d81e463a4e55b0d14511d224e346",
+    "Confident AI Friend": "722bf9d27e6e472692ee07d5b884e976",
+}
+
+
 def is_drama_model(model: str) -> bool:
     """True for Drama 3, under any id."""
     return "drama" in model.strip().lower()
