@@ -316,8 +316,7 @@ class FishAdapter(Adapter):
             self._count(request)
             kind = (response.headers.get("content-type") or "").lower()
             if "mpeg" in kind:
-                stream.__exit__(None, None, None)
-                return None
+                return self._mp3_stream(stream, response, duration, dropped)
             rate = pcm_rate(kind, fallback=PCM_RATE)
             decoder = PcmDecoder(rate, pcm_channels(kind))
             decoded = iter_pcm(response, decoder)
@@ -337,6 +336,28 @@ class FishAdapter(Adapter):
                 stream.__exit__(None, None, None)
 
         return SynthesisStream(rate, duration, dropped, chunks())
+
+    def _mp3_stream(
+        self,
+        stream: Any,
+        response: httpx.Response,
+        duration: float,
+        dropped: frozenset[str],
+    ) -> SynthesisStream:
+        """Play an MP3 reply on the stream path from the request already sent."""
+        try:
+            data = response.read()
+        except httpx.HTTPError as e:
+            raise AdapterError(f"{self.label}: network error.") from e
+        finally:
+            stream.__exit__(None, None, None)
+        clip = _mp3_clip(data, self.label)
+
+        def chunks() -> Iterator[np.ndarray]:
+            yield clip.samples
+            self._after_take(response)
+
+        return SynthesisStream(clip.sample_rate, duration, dropped, chunks())
 
     def _clip(self, response: httpx.Response) -> AudioClip:
         kind = (response.headers.get("content-type") or "").lower()
