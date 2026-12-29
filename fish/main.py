@@ -29,6 +29,7 @@ from .services import (
 )
 from .styles import (
     DRAMA_MODEL,
+    base_rows,
     default_style_table,
     has_brackets,
     override_rows,
@@ -54,6 +55,8 @@ CONNECTION_STATUS = "connection_status"
 OTHER_MODEL = "other"
 # The key of the direction every persona uses, beside the persona ids.
 EVERYONE = ""
+# The fold of the base direction. Not a style id, so no style can take its place.
+BASE = "*"
 NO_ENGINE = "MiraSpeak has not added the engine yet."
 NO_BRACKETS = "Leave out the brackets."
 _NOT_ID = re.compile(r"[^a-z0-9]+")
@@ -89,7 +92,9 @@ class FishModule(Module):
             self._voice_action(action, row)
 
     def on_fold(self, action: str, fold_id: str, texts: Mapping[str, str]) -> None:
-        if action == SAVE_STYLE:
+        if fold_id == BASE:
+            self._save_base(texts)
+        elif action == SAVE_STYLE:
             self._save_style(fold_id, texts)
         elif action == REMOVE_STYLE:
             self._remove_style(fold_id)
@@ -199,6 +204,7 @@ class FishModule(Module):
         page.set("log_cost", bool(table.get("log_cost")))
         self._show_model(self._model())
         page.set_rows("voices", [f"{name} · {voice}" for name, voice in self._voices().items()])
+        self._show_base(base_rows(table.get("base_directions")))
         self._show_styles(override_rows(table.get("persona_directions")))
 
     def _show_model(self, model: str) -> None:
@@ -210,8 +216,17 @@ class FishModule(Module):
         page.set("model", OTHER_MODEL if other else model)
         page.set("custom_model", "" if listed else model)
         page.set_visible("custom_model", other)
-        for key in ("styles", "style_label", "style_direction", ADD_STYLE, STYLE_STATUS):
+        for key in ("base", "styles", "style_label", "style_direction", ADD_STYLE, STYLE_STATUS):
             page.set_visible(key, takes_directions(model))
+
+    def _show_base(self, rows: dict[str, str]) -> None:
+        people = self._personas()
+        shared = rows.get(EVERYONE, "")
+        texts = [ui.FoldText(EVERYONE, "Everyone", shared, "soft, warm, slightly breathy")]
+        texts += [ui.FoldText(p.id, p.name, rows.get(p.id, ""), "Same as everyone") for p in people]
+        names = [p.name for p in people if rows.get(p.id)]
+        fold = ui.Fold(BASE, "Every line", shared or "None", _differs(names), tuple(texts))
+        self._ctx.ui.set_folds("base", [fold])
 
     def _show_styles(self, overrides: dict[str, dict[str, str]]) -> None:
         people = self._personas()
@@ -314,6 +329,16 @@ class FishModule(Module):
             self._ctx.ui.set("style_direction", "")
             self._say(STYLE_STATUS, f"Added {label}")
 
+    def _save_base(self, texts: Mapping[str, str]) -> None:
+        """Save the direction that joins every line. An empty one for a persona uses everyone's."""
+        if any(has_brackets(text) for text in texts.values()):
+            self._warn(STYLE_STATUS, NO_BRACKETS)
+            return
+        # A persona that is not on the page now keeps its own.
+        rows = {**base_rows((self._table() or {}).get("base_directions")), **texts}
+        if self._save(STYLE_STATUS, base_directions=base_rows(rows)):
+            self._say(STYLE_STATUS, "Saved the base direction")
+
     def _save_style(self, style_id: str, texts: Mapping[str, str]) -> None:
         """Save the shared direction and each persona's own. An empty one uses the shared one."""
         styles = self._styles()
@@ -382,6 +407,7 @@ def _directions() -> ui.Section:
     return ui.Section(
         "",
         (
+            ui.Folds("base", "Base direction, added to every line", (SAVE_STYLE,)),
             ui.Folds("styles", "How each style is acted", (SAVE_STYLE, REMOVE_STYLE)),
             ui.Text("style_label", "New style", placeholder="Sleepy"),
             ui.Text("style_direction", "Direction", placeholder="sleepy, mumbling", beside=True),

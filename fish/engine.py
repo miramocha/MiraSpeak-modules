@@ -59,6 +59,7 @@ from .styles import (
     NORMAL,
     S3_FREE_MODEL,
     S3_MODEL,
+    base_for,
     bill_bytes,
     chip_styles,
     default_style_table,
@@ -146,6 +147,7 @@ class FishAdapter(Adapter):
         "model": DRAMA_MODEL,
         "styles": default_style_table(),
         "persona_directions": {},
+        "base_directions": {},
         "log_cost": False,
     }
 
@@ -177,6 +179,9 @@ class FishAdapter(Adapter):
             "base_url": address(self.config),
             "voices": voice_map(self.config.get("voices")),
         }
+        # Left out when unset, so takes from before a base was set still count.
+        if base := base_for(self.config.get("base_directions"), persona_id):
+            parts["base"] = base
         if self._service.id == FISH_AUDIO:
             parts["latency"] = latency_of(self.config)
         blob = json.dumps(parts, sort_keys=True, default=str)
@@ -201,7 +206,10 @@ class FishAdapter(Adapter):
     def _input(self, request: SpeechRequest) -> str:
         if takes_directions(self._model(request)):
             return directed_input(
-                request, self.config.get("styles"), self.config.get("persona_directions")
+                request,
+                self.config.get("styles"),
+                self.config.get("persona_directions"),
+                base_for(self.config.get("base_directions"), request.persona_id),
             )
         return plain_input(request.text)
 

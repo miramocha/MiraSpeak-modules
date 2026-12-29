@@ -42,6 +42,8 @@ SPEAKING_STYLES: tuple[SpeakingStyle, ...] = (
 )
 
 _TOKEN = re.compile(r"\[([^\[\]]*)\]")
+# A direction in a line. A link, [text](url), and a bracket without a letter are not directions.
+_DIRECTION = re.compile(r"\[([^\[\]]*[^\W\d_][^\[\]]*)\](?!\()")
 _STYLE_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _SPACES = re.compile(r"\s+")
 # A cue that is heard at one spot, such as [small laugh], and says nothing about the words after it.
@@ -49,6 +51,7 @@ _SOUND = re.compile(
     r"\b(?:laugh(?:s|ing|ter)?|chuckl(?:e|es|ing)|giggl(?:e|es|ing)|sigh(?:s|ing)?|breaths?|inhales?"
     r"|exhales?|gasp(?:s|ing)?|sob(?:s|bing)?|sniff(?:s|les?|ling)?|cough(?:s|ing)?|yawn(?:s|ing)?"
     r"|groan(?:s|ing)?|gulps?|hums?|clears? throat|clearing throat|pause|break)$"
+    r"|^(?:pause|break)\b"
 )
 _SOUND_WORDS = 3
 
@@ -158,15 +161,52 @@ def direction_for(
     return text
 
 
+def base_rows(raw: object) -> dict[str, str]:
+    """persona id → base direction. The empty id is everyone's. Bad rows are dropped."""
+    if not isinstance(raw, Mapping):
+        return {}
+    rows = {str(key).strip(): str(text).strip(" ,.") for key, text in raw.items()}
+    return {key: text for key, text in rows.items() if text and not has_brackets(text)}
+
+
+def base_for(raw: object, persona_id: str) -> str:
+    """The direction that joins every line of *persona_id*. Its own wins over everyone's."""
+    rows = base_rows(raw)
+    return rows.get(persona_id) or rows.get("", "")
+
+
 def directed_input(
     request: SpeechRequest,
     table: object,
     overrides: object,
+    base: str = "",
 ) -> str:
     """Text for a model that takes directions: a typed direction, else the chosen style.
 
-    A sound at the start is not a direction, so the style goes in front of it.
+    A sound at the start is not a direction, so the style goes in front of it. *base* joins each
+    direction, and leads a line that has none.
     """
+    text = _styled(request, table, overrides)
+    if not base or not text:
+        return text
+    lead = _leading_token(text)
+    joined = _with_base(text, base)
+    return joined if lead and not _is_sound(lead) else f"[{base}] {joined}"
+
+
+def _with_base(text: str, base: str) -> str:
+    """*base* in front of each direction that is not a sound. Directions in a row take it once."""
+
+    def join(match: re.Match[str]) -> str:
+        words = match.group(1).strip()
+        if _is_sound(words.lower()) or text[: match.start()].rstrip().endswith("]"):
+            return match.group(0)
+        return f"[{base}, {words}]"
+
+    return _DIRECTION.sub(join, text)
+
+
+def _styled(request: SpeechRequest, table: object, overrides: object) -> str:
     text = request.text.strip()
     if not text:
         return ""

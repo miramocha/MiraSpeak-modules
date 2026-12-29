@@ -32,7 +32,7 @@ A new install starts with seven voices: Sultry Confidante, Cute anime girl, Anim
 | `fish-audio/s3-pro-free` | Fish Audio only. S3 Pro at no cost under fair-use limits, at normal pace. Not counted by the usage meter. |
 | `fish-audio/drama-3` | The same as S3 Pro. |
 
-Directions are free-form: write `[teasing, trying not to laugh]` at the start of a sentence, or a sound such as `[small laugh]` where it happens. A sound at the start keeps the chosen style. A model id that contains `drama` or `s3-pro` takes directions. Any other id speaks plain text. OpenRouter and other servers take any model id. Fish Audio does not: it would serve and bill an unknown id as S3 Pro.
+Directions are free-form: write `[teasing, trying not to laugh]` at the start of a sentence, or a sound such as `[small laugh]` where it happens. A sound at the start keeps the chosen style. **Base direction** on the Directions tab, such as `soft, warm`, joins every line, for everyone or one persona: with a `[teasing]` line, Fish gets `[soft, warm, teasing]`. Keep it to a few words, since each line is billed with it. A model id that contains `drama` or `s3-pro` takes directions. Any other id speaks plain text. OpenRouter and other servers take any model id. Fish Audio does not: it would serve and bill an unknown id as S3 Pro.
 
 S3 Pro and Drama 3 stream PCM at 44.1 kHz unless the response names another rate. MP3 is decoded as a whole clip.
 
