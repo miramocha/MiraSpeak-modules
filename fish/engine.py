@@ -118,6 +118,9 @@ class FishAdapter(Adapter):
     id = ENGINE_ID
     label = ENGINE_LABEL
     local = False
+    usage_account = ENGINE_ID
+    # Fish Audio bills the UTF-8 size of the text, directions included.
+    usage_unit = "bytes"
     cache_version = "speech1"
     default_config = {
         "voices": {},
@@ -136,6 +139,7 @@ class FishAdapter(Adapter):
     def __init__(self, config: Mapping[str, Any], secrets: SecretStore | None = None) -> None:
         super().__init__(config, secrets)
         self._client: httpx.Client | None = None
+        self._usage: Any = None
         self._lock = threading.Lock()
 
     def _http(self) -> httpx.Client:
@@ -190,7 +194,22 @@ class FishAdapter(Adapter):
         return plain_input(request.text)
 
     def bill_chars(self, request: SpeechRequest) -> int:
+        """Bytes sent. A server on this PC is free."""
+        if is_loopback_url(str(self.config.get("base_url") or DEFAULT_URL)):
+            return 0
         return bill_bytes(self._input(request))
+
+    def attach_usage(self, usage: Any) -> None:
+        self._usage = usage
+
+    def _check_limit(self, request: SpeechRequest) -> None:
+        if self._usage is not None:
+            self._usage.ensure_allowed(self.bill_chars(request), engine_label=self.label)
+
+    def _count(self, request: SpeechRequest) -> None:
+        """Add a request the server accepted to the meter."""
+        if self._usage is not None:
+            self._usage.record(self.bill_chars(request))
 
     def _voice_id(self, request: SpeechRequest) -> str:
         native = self.resolve_voice(request.voice, model=request.model or None)
@@ -237,6 +256,7 @@ class FishAdapter(Adapter):
     def synthesize(self, request: SpeechRequest) -> SynthesisResult:
         url, key = self._require_ready()
         body = self._body(request)
+        self._check_limit(request)
         _styles, dropped_style = self.resolve_styles(request.styles)
         _pace, dropped_pace = self.resolve_pace(request.pace)
         dropped = dropped_style | dropped_pace
@@ -247,6 +267,7 @@ class FishAdapter(Adapter):
         except httpx.HTTPError as e:
             raise AdapterError(f"{self.label}: network error.") from e
         raise_for_status(self.label, response)
+        self._count(request)
         clip = self._clip(response)
         self._after_take(url, key, response)
         return SynthesisResult(clip, dropped, spans_from_texts([request.text]))
@@ -256,6 +277,7 @@ class FishAdapter(Adapter):
             return None
         url, key = self._require_ready()
         body = self._body(request)
+        self._check_limit(request)
         _styles, dropped_style = self.resolve_styles(request.styles)
         _pace, dropped_pace = self.resolve_pace(request.pace)
         dropped = dropped_style | dropped_pace
@@ -269,6 +291,7 @@ class FishAdapter(Adapter):
             raise AdapterError(f"{self.label}: network error.") from e
         try:
             raise_for_status(self.label, response)
+            self._count(request)
             kind = (response.headers.get("content-type") or "").lower()
             if "mpeg" in kind:
                 stream.__exit__(None, None, None)
