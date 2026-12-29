@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import Iterator
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import numpy as np
@@ -16,9 +17,9 @@ log = logging.getLogger(__name__)
 
 SPEECH_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 COST_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
-COST_LOOKUP_TRIES = 6
+COST_LOOKUP_TRIES = 2
 FISH_PCM_RATE = 44_100
-OPENAI_PCM_RATE = 24_000
+_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 _RATE = re.compile(r"(?:^|;)\s*rate\s*=\s*(\d+)", re.IGNORECASE)
 _CHANNELS = re.compile(r"(?:^|;)\s*channels\s*=\s*(\d+)", re.IGNORECASE)
 
@@ -37,6 +38,12 @@ def generation_url(base_url: str) -> str:
     if root.endswith("/audio/speech"):
         root = root[: -len("/audio/speech")]
     return f"{root}/generation"
+
+
+def is_loopback_url(url: str) -> bool:
+    """True when *url* points at localhost."""
+    host = (urlsplit(url.strip()).hostname or "").lower()
+    return host in _LOOPBACK
 
 
 def pcm_rate(content_type: str, *, fallback: int) -> int:
@@ -60,12 +67,12 @@ def pcm_channels(content_type: str) -> int:
 def error_for(label: str, status: int) -> AdapterError:
     """A line error for an HTTP status from the speech endpoint."""
     if status == 401:
-        return AdapterError(f"{label}: key was rejected.")
+        return AdapterError(f"{label}: key was rejected.", status=status)
     if status == 402:
-        return AdapterError(f"{label}: insufficient credits.")
+        return AdapterError(f"{label}: insufficient credits.", status=status)
     if status == 429:
-        return AdapterError(f"{label}: rate limited, try again.")
-    return AdapterError(f"{label}: request failed ({status}).")
+        return AdapterError(f"{label}: rate limited, try again.", status=status)
+    return AdapterError(f"{label}: request failed ({status}).", status=status)
 
 
 def raise_for_status(label: str, response: httpx.Response) -> None:
@@ -167,7 +174,7 @@ def log_generation_cost(client: httpx.Client, base_url: str, key: str, generatio
                 timeout=COST_TIMEOUT,
             )
             if response.status_code == 404 and attempt + 1 < COST_LOOKUP_TRIES:
-                time.sleep(1.0 + attempt)
+                time.sleep(1.0)
                 continue
             if response.status_code >= 400:
                 log.info("OpenRouter cost lookup failed (%s)", response.status_code)

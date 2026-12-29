@@ -45,6 +45,11 @@ _STYLE_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _SPACES = re.compile(r"\s+")
 
 
+def is_drama_model(model: str) -> bool:
+    """True when *model* should send Drama direction prefixes."""
+    return "drama" in model.strip().lower()
+
+
 def default_style_table() -> dict[str, dict[str, str]]:
     """Starter style id → label and Drama direction."""
     return {
@@ -69,10 +74,10 @@ def style_rows(table: object) -> dict[str, dict[str, str]]:
             continue
         label = str(raw.get("label") or style_id).strip() or style_id
         direction = str(raw.get("direction") or "").strip()
-        if not direction:
+        if not direction or "[" in direction or "]" in direction:
             continue
         rows[style_id] = {"label": label, "direction": direction}
-    return rows or default_style_table()
+    return rows
 
 
 def chip_styles(table: object) -> tuple[StyleInfo, ...]:
@@ -147,7 +152,7 @@ def drama_input(
 
 
 def plain_input(text: str) -> str:
-    """S3 Pro and generic servers: drop every `[…]` token."""
+    """S3 Pro and other non-Drama models: drop every `[…]` token."""
     return _TOKEN.sub("", text).strip()
 
 
@@ -195,7 +200,10 @@ def override_rows(raw: object) -> dict[str, dict[str, str]]:
         kept = {
             str(style_id).strip().lower(): str(direction).strip()
             for style_id, direction in styles.items()
-            if str(style_id).strip() and str(direction).strip()
+            if str(style_id).strip()
+            and str(direction).strip()
+            and "[" not in str(direction)
+            and "]" not in str(direction)
         }
         if kept:
             out[str(persona_id)] = kept
@@ -203,7 +211,7 @@ def override_rows(raw: object) -> dict[str, dict[str, str]]:
 
 
 def voice_map(raw: object) -> dict[str, str]:
-    """Speak alias → Fish or server voice id."""
+    """Speak alias → Fish voice id."""
     if not isinstance(raw, Mapping):
         return {}
     return {

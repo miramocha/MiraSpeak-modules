@@ -1,4 +1,4 @@
-"""OpenRouter and OpenAI-compatible speech adapters. Shared request, PCM, and errors."""
+"""Fish Audio speech adapter: OpenAI-compatible `/audio/speech`, PCM, and Drama directions."""
 
 from __future__ import annotations
 
@@ -31,11 +31,11 @@ from pedalboard.io import AudioFile
 
 from .speech import (
     FISH_PCM_RATE,
-    OPENAI_PCM_RATE,
     SPEECH_TIMEOUT,
     PcmDecoder,
     clip_from_pcm,
     headers,
+    is_loopback_url,
     iter_pcm,
     log_generation_cost,
     payload,
@@ -53,6 +53,7 @@ from .styles import (
     default_style_table,
     drama_input,
     inline_markers,
+    is_drama_model,
     plain_input,
     speaking_styles,
     voice_map,
@@ -60,11 +61,10 @@ from .styles import (
 
 log = logging.getLogger(__name__)
 
-OPENROUTER_ID = "openrouter"
-COMPAT_ID = "openai_compat"
-OPENROUTER_URL = "https://openrouter.ai/api/v1"
-OPENROUTER_KEY = "openrouter_key"
-COMPAT_KEY = "compat_key"
+ENGINE_ID = "fish"
+ENGINE_LABEL = "Fish Voice"
+DEFAULT_URL = "https://openrouter.ai/api/v1"
+API_KEY = "api_key"
 DEFAULT_FORMAT = "pcm"
 FORMATS = ("pcm", "mp3")
 MODELS = (
@@ -104,24 +104,34 @@ def _format(config: Mapping[str, Any]) -> str:
     return value if value in FORMATS else DEFAULT_FORMAT
 
 
-def _cache_defaults() -> dict[str, Any]:
-    return {
+def model_choices(current: str) -> tuple[StyleInfo, ...]:
+    """Known Fish models, plus *current* when it is a custom id."""
+    chosen = current.strip()
+    if chosen and chosen not in {S3_MODEL, DRAMA_MODEL}:
+        return (*MODELS, StyleInfo(chosen, chosen))
+    return MODELS
+
+
+class FishAdapter(Adapter):
+    """Fish Audio `/audio/speech` synth and PCM stream."""
+
+    id = ENGINE_ID
+    label = ENGINE_LABEL
+    local = False
+    cache_version = "speech1"
+    default_config = {
         "voices": {},
         "synth_ahead": 1,
         "cache": False,
         "cache_read": True,
         "cache_mb": CACHE_MB,
         "response_format": DEFAULT_FORMAT,
+        "base_url": DEFAULT_URL,
+        "model": DRAMA_MODEL,
+        "styles": default_style_table(),
+        "persona_directions": {},
+        "log_cost": False,
     }
-
-
-class SpeechAdapter(Adapter):
-    """Shared `/audio/speech` synth and PCM stream. Subclasses fill URL, key, and text."""
-
-    local = False
-    cache_version = "speech1"
-    secret_key = ""
-    fallback_rate = OPENAI_PCM_RATE
 
     def __init__(self, config: Mapping[str, Any], secrets: SecretStore | None = None) -> None:
         super().__init__(config, secrets)
@@ -149,6 +159,7 @@ class SpeechAdapter(Adapter):
                 "persona_id": persona_id,
                 "format": _format(self.config),
                 "base_url": self.config.get("base_url"),
+                "voices": voice_map(self.config.get("voices")),
             },
             sort_keys=True,
             default=str,
@@ -157,17 +168,25 @@ class SpeechAdapter(Adapter):
         return f"{self.cache_version}:{digest}"
 
     def _key(self) -> str | None:
-        if not self.secret_key or self.secrets is None:
+        if self.secrets is None:
             return None
-        return self.secrets.get(self.secret_key)
+        return self.secrets.get(API_KEY)
 
     def _base_url(self) -> str:
-        raise NotImplementedError
+        url = str(self.config.get("base_url") or DEFAULT_URL).strip() or DEFAULT_URL
+        if not webhook_url_allowed(url):
+            raise AdapterError(f"{self.label}: use an https URL, or http to localhost.")
+        return url
 
     def _model(self, request: SpeechRequest) -> str:
-        return (request.model or str(self.config.get("model") or "")).strip()
+        model = (request.model or str(self.config.get("model") or "")).strip()
+        return model or DRAMA_MODEL
 
     def _input(self, request: SpeechRequest) -> str:
+        if is_drama_model(self._model(request)):
+            return drama_input(
+                request, self.config.get("styles"), self.config.get("persona_directions")
+            )
         return plain_input(request.text)
 
     def bill_chars(self, request: SpeechRequest) -> int:
@@ -183,11 +202,24 @@ class SpeechAdapter(Adapter):
             raise AdapterError(f"Voice '{alias}' is not set up for {self.label}.")
         return voices[alias]
 
+    @classmethod
+    def unavailable_reason(
+        cls, config: Mapping[str, Any], secrets: SecretStore | None
+    ) -> str | None:
+        url = str(config.get("base_url") or DEFAULT_URL).strip() or DEFAULT_URL
+        if not webhook_url_allowed(url):
+            return "Set an https URL, or http to localhost"
+        if not is_loopback_url(url) and (secrets is None or not secrets.get(API_KEY)):
+            return "API key not set"
+        if not voice_map(config.get("voices")):
+            return "No Fish voice yet"
+        return None
+
     def _require_ready(self) -> tuple[str, str | None]:
         url = self._base_url()
-        if not url:
-            raise AdapterError(f"{self.label}: base URL is not set.")
         key = self._key()
+        if not is_loopback_url(url) and not key:
+            raise AdapterError(f"{self.label}: API key not set.")
         return url, key
 
     def _body(self, request: SpeechRequest) -> dict[str, Any]:
@@ -241,7 +273,7 @@ class SpeechAdapter(Adapter):
             if "mpeg" in kind:
                 stream.__exit__(None, None, None)
                 return None
-            rate = pcm_rate(kind, fallback=self.fallback_rate)
+            rate = pcm_rate(kind, fallback=FISH_PCM_RATE)
             decoder = PcmDecoder(rate, pcm_channels(kind))
             decoded = iter_pcm(response, decoder)
             first = next(decoded, None)
@@ -268,51 +300,8 @@ class SpeechAdapter(Adapter):
             raise AdapterError(f"{self.label}: empty audio response.")
         if "mpeg" in kind or _format(self.config) == "mp3":
             return _mp3_clip(data, self.label)
-        rate = pcm_rate(kind, fallback=self.fallback_rate)
+        rate = pcm_rate(kind, fallback=FISH_PCM_RATE)
         return clip_from_pcm(data, rate, pcm_channels(kind))
-
-    def _after_take(self, url: str, key: str | None, response: httpx.Response) -> None:
-        return
-
-
-class OpenRouterAdapter(SpeechAdapter):
-    id = OPENROUTER_ID
-    label = "OpenRouter"
-    local = False
-    secret_key = OPENROUTER_KEY
-    fallback_rate = FISH_PCM_RATE
-    default_config = {
-        **_cache_defaults(),
-        "base_url": OPENROUTER_URL,
-        "model": DRAMA_MODEL,
-        "styles": default_style_table(),
-        "persona_directions": {},
-        "log_cost": False,
-    }
-
-    @classmethod
-    def unavailable_reason(
-        cls, config: Mapping[str, Any], secrets: SecretStore | None
-    ) -> str | None:
-        if secrets is None or not secrets.get(OPENROUTER_KEY):
-            return "OpenRouter key not set"
-        if not voice_map(config.get("voices")):
-            return "No OpenRouter voice yet"
-        return None
-
-    def _base_url(self) -> str:
-        return str(self.config.get("base_url") or OPENROUTER_URL).strip() or OPENROUTER_URL
-
-    def _model(self, request: SpeechRequest) -> str:
-        model = super()._model(request)
-        return model if model in {S3_MODEL, DRAMA_MODEL} else DRAMA_MODEL
-
-    def _input(self, request: SpeechRequest) -> str:
-        if self._model(request) == DRAMA_MODEL:
-            return drama_input(
-                request, self.config.get("styles"), self.config.get("persona_directions")
-            )
-        return plain_input(request.text)
 
     def _after_take(self, url: str, key: str | None, response: httpx.Response) -> None:
         if not self.config.get("log_cost") or not key:
@@ -321,7 +310,7 @@ class OpenRouterAdapter(SpeechAdapter):
         threading.Thread(
             target=log_generation_cost,
             args=(self._http(), url, key, generation_id),
-            name="openrouter-cost",
+            name="fish-cost",
             daemon=True,
         ).start()
 
@@ -330,15 +319,15 @@ class OpenRouterAdapter(SpeechAdapter):
         return self.capabilities_for(str(self.config.get("model") or DRAMA_MODEL))
 
     def capabilities_for(self, model: str | None) -> Capabilities:
-        chosen = model or str(self.config.get("model") or DRAMA_MODEL)
+        chosen = (model or str(self.config.get("model") or DRAMA_MODEL)).strip() or DRAMA_MODEL
         paces = (
             StyleInfo("normal", "Normal"),
             StyleInfo("slow", "Slow"),
             StyleInfo("fast", "Fast"),
         )
-        models = MODELS
+        models = model_choices(chosen)
         languages = (LanguageInfo("en", "English"),)
-        if chosen == DRAMA_MODEL:
+        if is_drama_model(chosen):
             table = self.config.get("styles")
             return Capabilities(
                 styles=chip_styles(table),
@@ -356,50 +345,7 @@ class OpenRouterAdapter(SpeechAdapter):
         )
 
     def speaking_styles(self, *, model: str | None = None, voice: str = ""):
-        chosen = model or str(self.config.get("model") or DRAMA_MODEL)
-        if chosen != DRAMA_MODEL:
+        chosen = (model or str(self.config.get("model") or DRAMA_MODEL)).strip() or DRAMA_MODEL
+        if not is_drama_model(chosen):
             return ()
         return speaking_styles(self.config.get("styles"))
-
-
-class CompatAdapter(SpeechAdapter):
-    id = COMPAT_ID
-    label = "OpenAI speech"
-    secret_key = COMPAT_KEY
-    fallback_rate = OPENAI_PCM_RATE
-    default_config = {
-        **_cache_defaults(),
-        "base_url": "http://127.0.0.1:8000/v1",
-        "model": "",
-    }
-
-    @classmethod
-    def unavailable_reason(
-        cls, config: Mapping[str, Any], secrets: SecretStore | None
-    ) -> str | None:
-        url = str(config.get("base_url") or "").strip()
-        if not url or not webhook_url_allowed(url):
-            return "Set an https URL, or http to localhost"
-        if not voice_map(config.get("voices")):
-            return "No voice yet"
-        return None
-
-    def _base_url(self) -> str:
-        url = str(self.config.get("base_url") or "").strip()
-        if not webhook_url_allowed(url):
-            raise AdapterError(f"{self.label}: use an https URL, or http to localhost.")
-        return url
-
-    def _model(self, request: SpeechRequest) -> str:
-        return (request.model or str(self.config.get("model") or "")).strip()
-
-    @property
-    def capabilities(self) -> Capabilities:
-        return Capabilities(
-            styles=(StyleInfo(NORMAL, "Normal"),),
-            paces=(
-                StyleInfo("normal", "Normal"),
-                StyleInfo("slow", "Slow"),
-                StyleInfo("fast", "Fast"),
-            ),
-        )

@@ -1,9 +1,0 @@
-id = "openrouter"
-name = "OpenRouter"
-version = "0.1.0"
-api = 1
-entry = "main:OpenRouterModule"
-description = "Cloud speech from OpenRouter Fish Audio, or any OpenAI-compatible /audio/speech server."
-author = "MiraSpeak"
-permissions = ["voice_engine", "network", "speak"]
-post_to_chat = false
