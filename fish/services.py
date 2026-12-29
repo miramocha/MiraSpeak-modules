@@ -1,4 +1,4 @@
-"""The services Fish Voice can speak through, and the request each one takes."""
+"""The services the Fish Audio engine can speak through, and the request each one takes."""
 
 from __future__ import annotations
 

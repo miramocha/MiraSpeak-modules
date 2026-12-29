@@ -1,4 +1,4 @@
-"""Fish Voice: one speech engine for Fish Audio, with a choice of service and directions."""
+"""Fish Audio: one speech engine, with a choice of service and directions."""
 
 from __future__ import annotations
 

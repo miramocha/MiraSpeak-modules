@@ -73,7 +73,7 @@ from .styles import (
 log = logging.getLogger(__name__)
 
 ENGINE_ID = "fish"
-ENGINE_LABEL = "Fish Voice"
+ENGINE_LABEL = "Fish Audio"
 DEFAULT_FORMAT = "pcm"
 FORMATS = ("pcm", "mp3")
 MODELS = (

@@ -1,9 +1,9 @@
 id = "fish"
-name = "Fish Voice"
+name = "Fish Audio"
 version = "0.3.0"
 api = 1
 entry = "main:FishModule"
-description = "Fish Audio speech through Fish Audio, OpenRouter, or your own server, with Drama directions."
+description = "Speech through Fish Audio, OpenRouter, or your own server, with Drama directions."
 author = "MiraSpeak"
 permissions = ["voice_engine", "network", "speak"]
 post_to_chat = false

@@ -1,4 +1,4 @@
-# Fish Voice
+# Fish Audio
 
 MiraSpeak module. Adds one cloud speech engine for Fish Audio. Pick Fish Audio, OpenRouter, or your own OpenAI-compatible server, then set Fish voices and Drama directions.
 
@@ -10,7 +10,7 @@ In MiraSpeak, open **Integrations → Modules → Install from URL…** and past
 
 It asks for **voice engine**, **network**, and **speak**. A Python module runs inside MiraSpeak with the same access as the app.
 
-Then open **Voice engines → Fish Voice**. Under **Connection**, pick the service, save its API key, and pick the model. Under **Voices**, add a name and a Fish voice id, and press **Test** to hear it. Under **Directions**, open a style to change how everyone, or one persona, acts it. The **Usage** tab counts the bytes sent to Fish, and can stop at a limit. Then pick Fish S3 Pro or Fish Drama 3 on the persona or Speak engine chip.
+Then open **Voice engines → Fish Audio**. Under **Connection**, pick the service, save its API key, and pick the model. Under **Voices**, add a name and a Fish voice id, and press **Test** to hear it. Under **Directions**, open a style to change how everyone, or one persona, acts it. The **Usage** tab counts the bytes sent to Fish, and can stop at a limit. Then pick Fish S3 Pro or Fish Drama 3 on the persona or Speak engine chip.
 
 ## Services
 
