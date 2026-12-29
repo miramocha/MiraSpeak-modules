@@ -1,4 +1,4 @@
-"""Fish Audio speech adapter: OpenAI-compatible `/audio/speech`, PCM, and Drama directions."""
+"""Fish Audio speech adapter: Fish's own API or an OpenAI-compatible one, and Drama directions."""
 
 from __future__ import annotations
 
@@ -25,28 +25,38 @@ from miraspeak.modules.engine_api import (
     SynthesisResult,
     SynthesisStream,
     spans_from_texts,
-    webhook_url_allowed,
 )
 from pedalboard.io import AudioFile
 
+from .services import (
+    DEFAULT_LATENCY,
+    FISH_AUDIO,
+    OPENROUTER,
+    PCM_RATE,
+    Service,
+    Take,
+    address,
+    address_problem,
+    check_response,
+    latency_of,
+    needs_key,
+    offers,
+    request_parts,
+    service_of,
+)
 from .speech import (
-    FISH_PCM_RATE,
     SPEECH_TIMEOUT,
     PcmDecoder,
     clip_from_pcm,
-    headers,
-    is_loopback_url,
     iter_pcm,
     log_generation_cost,
-    payload,
     pcm_channels,
     pcm_rate,
-    raise_for_status,
-    speech_url,
 )
 from .styles import (
     DRAMA_MODEL,
     NORMAL,
+    S3_FREE_MODEL,
     S3_MODEL,
     bill_bytes,
     chip_styles,
@@ -63,13 +73,12 @@ log = logging.getLogger(__name__)
 
 ENGINE_ID = "fish"
 ENGINE_LABEL = "Fish Voice"
-DEFAULT_URL = "https://openrouter.ai/api/v1"
-API_KEY = "api_key"
 DEFAULT_FORMAT = "pcm"
 FORMATS = ("pcm", "mp3")
 MODELS = (
     StyleInfo(S3_MODEL, "Fish S3 Pro"),
     StyleInfo(DRAMA_MODEL, "Fish Drama 3"),
+    StyleInfo(S3_FREE_MODEL, "Fish S3 Pro (free)"),
 )
 CACHE_MB = 250
 SPEED_MIN = 0.5
@@ -104,16 +113,17 @@ def _format(config: Mapping[str, Any]) -> str:
     return value if value in FORMATS else DEFAULT_FORMAT
 
 
-def model_choices(current: str) -> tuple[StyleInfo, ...]:
-    """Known Fish models, plus *current* when it is a custom id."""
+def model_choices(service: Service, current: str) -> tuple[StyleInfo, ...]:
+    """The models *service* offers, plus *current* when it is a custom id it can take."""
+    listed = tuple(item for item in MODELS if item.id in service.models)
     chosen = current.strip()
-    if chosen and chosen not in {S3_MODEL, DRAMA_MODEL}:
-        return (*MODELS, StyleInfo(chosen, chosen))
-    return MODELS
+    if chosen not in service.models and offers(service, chosen):
+        return (*listed, StyleInfo(chosen, chosen))
+    return listed
 
 
 class FishAdapter(Adapter):
-    """Fish Audio `/audio/speech` synth and PCM stream."""
+    """Fish Audio synth and PCM stream."""
 
     id = ENGINE_ID
     label = ENGINE_LABEL
@@ -129,7 +139,9 @@ class FishAdapter(Adapter):
         "cache_read": True,
         "cache_mb": CACHE_MB,
         "response_format": DEFAULT_FORMAT,
-        "base_url": DEFAULT_URL,
+        "service": FISH_AUDIO,
+        "base_url": "",
+        "latency": DEFAULT_LATENCY,
         "model": DRAMA_MODEL,
         "styles": default_style_table(),
         "persona_directions": {},
@@ -156,35 +168,34 @@ class FishAdapter(Adapter):
             client.close()
 
     def cache_token(self, *, persona_id: str = "") -> str:
-        blob = json.dumps(
-            {
-                "styles": self.config.get("styles"),
-                "persona_directions": self.config.get("persona_directions"),
-                "persona_id": persona_id,
-                "format": _format(self.config),
-                "base_url": self.config.get("base_url"),
-                "voices": voice_map(self.config.get("voices")),
-            },
-            sort_keys=True,
-            default=str,
-        )
+        parts = {
+            "styles": self.config.get("styles"),
+            "persona_directions": self.config.get("persona_directions"),
+            "persona_id": persona_id,
+            "format": _format(self.config),
+            "base_url": address(self.config),
+            "voices": voice_map(self.config.get("voices")),
+        }
+        if self._service.id == FISH_AUDIO:
+            parts["latency"] = latency_of(self.config)
+        blob = json.dumps(parts, sort_keys=True, default=str)
         digest = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
         return f"{self.cache_version}:{digest}"
 
     def _key(self) -> str | None:
         if self.secrets is None:
             return None
-        return self.secrets.get(API_KEY)
+        return self.secrets.get(self._service.secret)
 
-    def _base_url(self) -> str:
-        url = str(self.config.get("base_url") or DEFAULT_URL).strip() or DEFAULT_URL
-        if not webhook_url_allowed(url):
-            raise AdapterError(f"{self.label}: use an https URL, or http to localhost.")
-        return url
+    @property
+    def _service(self) -> Service:
+        return service_of(self.config)
+
+    def _chosen(self, model: str | None) -> str:
+        return (model or str(self.config.get("model") or "")).strip() or DRAMA_MODEL
 
     def _model(self, request: SpeechRequest) -> str:
-        model = (request.model or str(self.config.get("model") or "")).strip()
-        return model or DRAMA_MODEL
+        return self._chosen(request.model)
 
     def _input(self, request: SpeechRequest) -> str:
         if is_drama_model(self._model(request)):
@@ -194,8 +205,8 @@ class FishAdapter(Adapter):
         return plain_input(request.text)
 
     def bill_chars(self, request: SpeechRequest) -> int:
-        """Bytes sent. A server on this PC is free."""
-        if is_loopback_url(str(self.config.get("base_url") or DEFAULT_URL)):
+        """Bytes sent. The free model and a server on this PC cost nothing."""
+        if self._model(request) == S3_FREE_MODEL or not needs_key(self.config):
             return 0
         return bill_bytes(self._input(request))
 
@@ -225,78 +236,80 @@ class FishAdapter(Adapter):
     def unavailable_reason(
         cls, config: Mapping[str, Any], secrets: SecretStore | None
     ) -> str | None:
-        url = str(config.get("base_url") or DEFAULT_URL).strip() or DEFAULT_URL
-        if not webhook_url_allowed(url):
-            return "Set an https URL, or http to localhost"
-        if not is_loopback_url(url) and (secrets is None or not secrets.get(API_KEY)):
-            return "API key not set"
+        if problem := address_problem(config):
+            return problem
+        service = service_of(config)
+        if needs_key(config) and (secrets is None or not secrets.get(service.secret)):
+            return f"{service.label} API key not set"
         if not voice_map(config.get("voices")):
             return "No Fish voice yet"
         return None
 
-    def _require_ready(self) -> tuple[str, str | None]:
-        url = self._base_url()
+    def _prepare(self, request: SpeechRequest) -> dict[str, Any]:
+        """The HTTP request for *request*, as httpx keywords. Raises when it can't be sent."""
+        if problem := address_problem(self.config):
+            raise AdapterError(f"{self.label}: {problem}.")
         key = self._key()
-        if not is_loopback_url(url) and not key:
-            raise AdapterError(f"{self.label}: API key not set.")
-        return url, key
-
-    def _body(self, request: SpeechRequest) -> dict[str, Any]:
+        if needs_key(self.config) and not key:
+            raise AdapterError(f"{self.label}: {self._service.label} API key not set.")
+        model = self._model(request)
+        if not offers(self._service, model):
+            raise AdapterError(f"{self.label}: {self._service.label} has no model '{model}'.")
         text = self._input(request)
         if not text:
             raise AdapterError(f"{self.label}: nothing to say.")
-        return payload(
-            model=self._model(request),
+        take = Take(
+            model=model,
             text=text,
             voice=self._voice_id(request),
             response_format=_format(self.config),
             speed=_speed(request.pace),
+            latency=latency_of(self.config),
         )
+        url, heads, body = request_parts(self.config, key, take)
+        self._check_limit(request)
+        return {"url": url, "headers": heads, "json": body}
 
     def synthesize(self, request: SpeechRequest) -> SynthesisResult:
-        url, key = self._require_ready()
-        body = self._body(request)
-        self._check_limit(request)
+        sent = self._prepare(request)
         _styles, dropped_style = self.resolve_styles(request.styles)
         _pace, dropped_pace = self.resolve_pace(request.pace)
         dropped = dropped_style | dropped_pace
         try:
-            response = self._http().post(speech_url(url), json=body, headers=headers(key))
+            response = self._http().post(**sent)
         except httpx.TimeoutException as e:
             raise AdapterError(f"{self.label}: request timed out.") from e
         except httpx.HTTPError as e:
             raise AdapterError(f"{self.label}: network error.") from e
-        raise_for_status(self.label, response)
+        check_response(self.label, self._service, response)
         self._count(request)
         clip = self._clip(response)
-        self._after_take(url, key, response)
+        self._after_take(response)
         return SynthesisResult(clip, dropped, spans_from_texts([request.text]))
 
     def open_stream(self, request: SpeechRequest) -> SynthesisStream | None:
         if _format(self.config) != "pcm":
             return None
-        url, key = self._require_ready()
-        body = self._body(request)
-        self._check_limit(request)
+        sent = self._prepare(request)
         _styles, dropped_style = self.resolve_styles(request.styles)
         _pace, dropped_pace = self.resolve_pace(request.pace)
         dropped = dropped_style | dropped_pace
         duration = max(0.2, _SECONDS_PER_CHAR * len(request.text))
         try:
-            stream = self._http().stream("POST", speech_url(url), json=body, headers=headers(key))
+            stream = self._http().stream("POST", **sent)
             response = stream.__enter__()
         except httpx.TimeoutException as e:
             raise AdapterError(f"{self.label}: request timed out.") from e
         except httpx.HTTPError as e:
             raise AdapterError(f"{self.label}: network error.") from e
         try:
-            raise_for_status(self.label, response)
+            check_response(self.label, self._service, response)
             self._count(request)
             kind = (response.headers.get("content-type") or "").lower()
             if "mpeg" in kind:
                 stream.__exit__(None, None, None)
                 return None
-            rate = pcm_rate(kind, fallback=FISH_PCM_RATE)
+            rate = pcm_rate(kind, fallback=PCM_RATE)
             decoder = PcmDecoder(rate, pcm_channels(kind))
             decoded = iter_pcm(response, decoder)
             first = next(decoded, None)
@@ -310,7 +323,7 @@ class FishAdapter(Adapter):
             try:
                 yield first
                 yield from decoded
-                self._after_take(url, key, response)
+                self._after_take(response)
             finally:
                 stream.__exit__(None, None, None)
 
@@ -323,32 +336,35 @@ class FishAdapter(Adapter):
             raise AdapterError(f"{self.label}: empty audio response.")
         if "mpeg" in kind or _format(self.config) == "mp3":
             return _mp3_clip(data, self.label)
-        rate = pcm_rate(kind, fallback=FISH_PCM_RATE)
+        rate = pcm_rate(kind, fallback=PCM_RATE)
         return clip_from_pcm(data, rate, pcm_channels(kind))
 
-    def _after_take(self, url: str, key: str | None, response: httpx.Response) -> None:
-        if not self.config.get("log_cost") or not key:
+    def _after_take(self, response: httpx.Response) -> None:
+        key = self._key()
+        if self._service.id != OPENROUTER or not self.config.get("log_cost") or not key:
             return
         generation_id = response.headers.get("x-generation-id") or ""
         threading.Thread(
             target=log_generation_cost,
-            args=(self._http(), url, key, generation_id),
+            args=(self._http(), self._service.url, key, generation_id),
             name="fish-cost",
             daemon=True,
         ).start()
 
     @property
     def capabilities(self) -> Capabilities:
-        return self.capabilities_for(str(self.config.get("model") or DRAMA_MODEL))
+        return self.capabilities_for(None)
 
     def capabilities_for(self, model: str | None) -> Capabilities:
-        chosen = (model or str(self.config.get("model") or DRAMA_MODEL)).strip() or DRAMA_MODEL
+        chosen = self._chosen(model)
         paces = (
             StyleInfo("normal", "Normal"),
             StyleInfo("slow", "Slow"),
             StyleInfo("fast", "Fast"),
         )
-        models = model_choices(chosen)
+        if chosen == S3_FREE_MODEL:
+            paces = paces[:1]
+        models = model_choices(self._service, chosen)
         languages = (LanguageInfo("en", "English"),)
         if is_drama_model(chosen):
             table = self.config.get("styles")
@@ -368,7 +384,7 @@ class FishAdapter(Adapter):
         )
 
     def speaking_styles(self, *, model: str | None = None, voice: str = ""):
-        chosen = (model or str(self.config.get("model") or DRAMA_MODEL)).strip() or DRAMA_MODEL
+        chosen = self._chosen(model)
         if not is_drama_model(chosen):
             return ()
         return speaking_styles(self.config.get("styles"))

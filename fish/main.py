@@ -1,4 +1,4 @@
-"""Fish Voice: one speech engine with an OpenAI-compatible endpoint and Drama directions."""
+"""Fish Voice: one speech engine for Fish Audio, with a choice of service and Drama directions."""
 
 from __future__ import annotations
 
@@ -8,16 +8,27 @@ from collections.abc import Mapping
 from miraspeak.modules.api import Module, ModuleContext, ModuleError, PersonaOption, ui
 
 from .engine import (
-    API_KEY,
     DEFAULT_FORMAT,
-    DEFAULT_URL,
-    DRAMA_MODEL,
     ENGINE_ID,
     FORMATS,
-    MODELS,
     FishAdapter,
+    model_choices,
+)
+from .services import (
+    DEFAULT_LATENCY,
+    FISH_AUDIO,
+    LATENCIES,
+    OPENROUTER,
+    OTHER,
+    SERVICES,
+    Service,
+    fit_model,
+    latency_of,
+    offers,
+    service_of,
 )
 from .styles import (
+    DRAMA_MODEL,
     default_style_table,
     has_brackets,
     is_drama_model,
@@ -85,19 +96,23 @@ class FishModule(Module):
 
     def on_value(self, key: str, value: object) -> None:
         text = str(value).strip()
-        if key == "base_url":
+        if key == "service":
+            self._pick_service(text)
+        elif key == "base_url":
             self._save(CONNECTION_STATUS, base_url=text)
         elif key == "model":
             self._other_model = text == OTHER_MODEL
             if self._other_model:
                 self._show_model(self._model())
-            else:
+            elif offers(self._service(), text):
                 self._save(CONNECTION_STATUS, model=text)
         elif key == "custom_model" and text:
             self._other_model = False
             self._save(CONNECTION_STATUS, model=text)
         elif key == "response_format" and text in FORMATS:
             self._save(CONNECTION_STATUS, response_format=text)
+        elif key == "latency" and text in LATENCIES:
+            self._save(CONNECTION_STATUS, latency=text)
         elif key == "log_cost":
             self._save(CONNECTION_STATUS, log_cost=bool(value))
 
@@ -128,6 +143,16 @@ class FishModule(Module):
 
     def _model(self) -> str:
         return str((self._table() or {}).get("model") or DRAMA_MODEL).strip() or DRAMA_MODEL
+
+    def _service(self) -> Service:
+        return service_of(self._table() or {})
+
+    def _pick_service(self, service_id: str) -> None:
+        """Speak through another service, with the nearest model it offers."""
+        service = service_of({"service": service_id})
+        self._other_model = False
+        model = fit_model(service, self._model())
+        self._save(CONNECTION_STATUS, service=service.id, model=model)
 
     def _voices(self) -> dict[str, str]:
         return voice_map((self._table() or {}).get("voices"))
@@ -161,7 +186,15 @@ class FishModule(Module):
         if table is None:
             return
         page = self._ctx.ui
-        page.set("base_url", str(table.get("base_url") or DEFAULT_URL))
+        service = service_of(table)
+        page.set("service", service.id)
+        page.set("base_url", str(table.get("base_url") or ""))
+        page.set_visible("base_url", service.id == OTHER)
+        for one in SERVICES:
+            page.set_visible(one.secret, one is service)
+        page.set("latency", latency_of(table))
+        page.set_visible("latency", service.id == FISH_AUDIO)
+        page.set_visible("log_cost", service.id == OPENROUTER)
         page.set("response_format", str(table.get("response_format") or DEFAULT_FORMAT))
         page.set("log_cost", bool(table.get("log_cost")))
         self._show_model(self._model())
@@ -169,9 +202,11 @@ class FishModule(Module):
         self._show_styles(override_rows(table.get("persona_directions")))
 
     def _show_model(self, model: str) -> None:
-        listed = model in {item.id for item in MODELS}
-        other = self._other_model or not listed
+        service = self._service()
+        listed = model in service.models
+        other = service.custom_models and (self._other_model or not listed)
         page = self._ctx.ui
+        page.set_options("model", _model_options(service))
         page.set("model", OTHER_MODEL if other else model)
         page.set("custom_model", "" if listed else model)
         page.set_visible("custom_model", other)
@@ -357,15 +392,40 @@ def _directions() -> ui.Section:
     )
 
 
+def _model_options(service: Service) -> tuple[tuple[str, str], ...]:
+    options = tuple((item.id, item.label) for item in model_choices(service, ""))
+    return (*options, (OTHER_MODEL, "Other model…")) if service.custom_models else options
+
+
+def _key_label(service: Service) -> str:
+    if service.id == OTHER:
+        return "API key (not needed for a server on this PC)"
+    return f"{service.label} API key"
+
+
 def _connection() -> tuple[ui.Section, ...]:
-    models = (*((item.id, item.label) for item in MODELS), (OTHER_MODEL, "Other model…"))
+    first = SERVICES[0]
     formats = (("pcm", "PCM (starts sooner)"), ("mp3", "MP3 (waits for the whole line)"))
+    latencies = (
+        ("normal", "Best quality"),
+        ("balanced", "Balanced"),
+        ("low", "Starts soonest"),
+    )
     return (
         ui.Section(
             "",
             (
-                ui.Secret(API_KEY, "API key"),
-                ui.Choice("model", "Model", models, DRAMA_MODEL),
+                ui.Choice("service", "Service", tuple((s.id, s.label) for s in SERVICES), first.id),
+                ui.Text(
+                    "base_url",
+                    "Address",
+                    placeholder="http://127.0.0.1:8000/v1",
+                    mono=True,
+                    visible=False,
+                ),
+                *(ui.Secret(one.secret, _key_label(one), visible=one is first) for one in SERVICES),
+                # No options here: MiraSpeak would refuse a pick that only a later list has.
+                ui.Choice("model", "Model"),
                 ui.Text(
                     "custom_model",
                     "Model id",
@@ -381,12 +441,12 @@ def _connection() -> tuple[ui.Section, ...]:
         ui.Section(
             "Advanced",
             (
-                ui.Text("base_url", "Base URL", DEFAULT_URL, DEFAULT_URL, mono=True),
                 ui.Choice("response_format", "Audio format", formats, DEFAULT_FORMAT),
-                ui.Toggle("log_cost", "Write the cost of each request to the log"),
+                ui.Choice("latency", "Latency", latencies, DEFAULT_LATENCY),
+                ui.Toggle("log_cost", "Write the cost of each request to the log", visible=False),
             ),
             tab="Connection",
             folded=True,
-            line="Base URL, audio format, and cost log",
+            line="Audio format and request options",
         ),
     )

@@ -10,7 +10,7 @@ Official MiraSpeak modules. Each folder is one module. Install it from MiraSpeak
 | Agent Chat | Sends what you type to an agent and plays a filler while you wait. The agent speaks the reply. | https://github.com/miramocha/MiraSpeak-modules/tree/v0.1.0/agentchat |
 | Discord | A Discord bot plays what MiraSpeak speaks in your voice channel. Installs its own Python packages. | https://github.com/miramocha/MiraSpeak-modules/tree/v0.2.0/discord |
 | Piper | Local English Piper voices on the CPU. Adds the Piper engine and installs its own Python packages. | https://github.com/miramocha/MiraSpeak-modules/tree/v0.3.0/piper |
-| Fish Voice | Fish Audio speech through an OpenAI-compatible endpoint, with Drama directions. | https://github.com/miramocha/MiraSpeak-modules/tree/main/fish |
+| Fish Voice | Fish Audio speech through Fish Audio, OpenRouter, or your own server, with Drama directions. | https://github.com/miramocha/MiraSpeak-modules/tree/main/fish |
 
 These modules run inside MiraSpeak with the same access as the app. A network grant is not limited to the host named in the module.
 

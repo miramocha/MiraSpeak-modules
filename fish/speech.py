@@ -18,7 +18,6 @@ log = logging.getLogger(__name__)
 SPEECH_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 COST_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 COST_LOOKUP_TRIES = 2
-FISH_PCM_RATE = 44_100
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 _RATE = re.compile(r"(?:^|;)\s*rate\s*=\s*(\d+)", re.IGNORECASE)
 _CHANNELS = re.compile(r"(?:^|;)\s*channels\s*=\s*(\d+)", re.IGNORECASE)

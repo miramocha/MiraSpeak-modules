@@ -16,6 +16,7 @@ from miraspeak.modules.engine_api import (
 NORMAL = "normal"
 DRAMA_MODEL = "fish-audio/drama-3"
 S3_MODEL = "fish-audio/s3-pro"
+S3_FREE_MODEL = "fish-audio/s3-pro-free"
 
 # Fold ids CetiMind and the Emotion module already know, plus one manual extra.
 STARTER_STYLES: tuple[tuple[str, str, str], ...] = (
