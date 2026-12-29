@@ -101,7 +101,8 @@ class AgentChatModule(Module):
                             default=PRESET_GROK,
                         ),
                         ui.Choice("persona", "Persona"),
-                        ui.Choice("cue", "Filler cue", (("", "Default"),)),
+                        # No options here: MiraSpeak would refuse a cue that only a later list has.
+                        ui.Choice("cue", "Filler cue"),
                         ui.Number("cap", "Daily cap", maximum=CAP_MAX),
                         ui.Status("cap_hint", "0 means no limit"),
                         ui.Toggle("conn_on", "Enabled", default=True),
