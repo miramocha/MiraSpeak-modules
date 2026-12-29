@@ -280,8 +280,7 @@ class OpenRouterModule(Module):
         persona = str(self._ctx.values.get("persona") or "")
         style = str(self._ctx.values.get("persona_style") or "")
         current = override_rows(table.get("persona_directions")).get(persona, {}).get(style, "")
-        if current:
-            self._ctx.ui.set("persona_direction", current)
+        self._ctx.ui.set("persona_direction", current)
 
     def _add_voice(self, engine_id: str, alias_key: str, id_key: str) -> None:
         alias = str(self._ctx.values.get(alias_key) or "").strip()

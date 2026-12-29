@@ -42,6 +42,7 @@ SPEAKING_STYLES: tuple[SpeakingStyle, ...] = (
 
 _TOKEN = re.compile(r"\[([^\[\]]*)\]")
 _STYLE_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+_SPACES = re.compile(r"\s+")
 
 
 def default_style_table() -> dict[str, dict[str, str]]:
@@ -131,14 +132,12 @@ def drama_input(
     text = request.text.strip()
     if not text:
         return ""
-    lead = _leading_token(text)
     rows = style_rows(table)
-    if lead and lead not in rows and lead != NORMAL:
+    text = _map_style_markers(text, rows, table, overrides, request.persona_id)
+    if not text:
+        return ""
+    if _leading_token(text):
         return text
-    if lead and lead in rows:
-        direction = direction_for(lead, table, overrides, request.persona_id)
-        rest = _TOKEN.sub("", text, count=1).strip()
-        return f"[{direction}] {rest}".strip() if direction else rest
     style = request.primary_style
     if style and style != NORMAL:
         direction = direction_for(style, table, overrides, request.persona_id)
@@ -155,6 +154,27 @@ def plain_input(text: str) -> str:
 def bill_bytes(text: str) -> int:
     """UTF-8 size of the final speech `input`."""
     return len(text.encode("utf-8"))
+
+
+def _map_style_markers(
+    text: str,
+    rows: dict[str, dict[str, str]],
+    table: object,
+    overrides: object,
+    persona_id: str,
+) -> str:
+    """Rewrite catalog `[id]` tokens to direction text and drop `[normal]`."""
+
+    def replace(match: re.Match[str]) -> str:
+        token = match.group(1).strip().lower()
+        if token == NORMAL:
+            return ""
+        if token not in rows:
+            return match.group(0)
+        direction = direction_for(token, table, overrides, persona_id)
+        return f"[{direction}]" if direction else ""
+
+    return _SPACES.sub(" ", _TOKEN.sub(replace, text)).strip()
 
 
 def _leading_token(text: str) -> str:

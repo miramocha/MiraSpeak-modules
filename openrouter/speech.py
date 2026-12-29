@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -15,6 +16,7 @@ log = logging.getLogger(__name__)
 
 SPEECH_TIMEOUT = httpx.Timeout(60.0, connect=5.0)
 COST_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+COST_LOOKUP_TRIES = 6
 FISH_PCM_RATE = 44_100
 OPENAI_PCM_RATE = 24_000
 _RATE = re.compile(r"(?:^|;)\s*rate\s*=\s*(\d+)", re.IGNORECASE)
@@ -157,18 +159,23 @@ def log_generation_cost(client: httpx.Client, base_url: str, key: str, generatio
     if not generation_id or not key:
         return
     try:
-        response = client.get(
-            generation_url(base_url),
-            params={"id": generation_id},
-            headers={"Authorization": f"Bearer {key}"},
-            timeout=COST_TIMEOUT,
-        )
-        if response.status_code >= 400:
-            log.info("OpenRouter cost lookup failed (%s)", response.status_code)
+        for attempt in range(COST_LOOKUP_TRIES):
+            response = client.get(
+                generation_url(base_url),
+                params={"id": generation_id},
+                headers={"Authorization": f"Bearer {key}"},
+                timeout=COST_TIMEOUT,
+            )
+            if response.status_code == 404 and attempt + 1 < COST_LOOKUP_TRIES:
+                time.sleep(1.0 + attempt)
+                continue
+            if response.status_code >= 400:
+                log.info("OpenRouter cost lookup failed (%s)", response.status_code)
+                return
+            data = response.json()
+            cost = data.get("data", {}).get("total_cost") if isinstance(data, dict) else None
+            if cost is not None:
+                log.info("OpenRouter generation %s cost %s", generation_id, cost)
             return
-        data = response.json()
-        cost = data.get("data", {}).get("total_cost") if isinstance(data, dict) else None
-        if cost is not None:
-            log.info("OpenRouter generation %s cost %s", generation_id, cost)
     except (httpx.HTTPError, ValueError, TypeError):
         log.info("OpenRouter cost lookup failed", exc_info=True)

@@ -237,7 +237,10 @@ class SpeechAdapter(Adapter):
             raise AdapterError(f"{self.label}: network error.") from e
         try:
             raise_for_status(self.label, response)
-            kind = response.headers.get("content-type") or ""
+            kind = (response.headers.get("content-type") or "").lower()
+            if "mpeg" in kind:
+                stream.__exit__(None, None, None)
+                return None
             rate = pcm_rate(kind, fallback=self.fallback_rate)
             decoder = PcmDecoder(rate, pcm_channels(kind))
             decoded = iter_pcm(response, decoder)
