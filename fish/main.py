@@ -1,4 +1,4 @@
-"""Fish Voice: one speech engine for Fish Audio, with a choice of service and Drama directions."""
+"""Fish Voice: one speech engine for Fish Audio, with a choice of service and directions."""
 
 from __future__ import annotations
 
@@ -31,10 +31,10 @@ from .styles import (
     DRAMA_MODEL,
     default_style_table,
     has_brackets,
-    is_drama_model,
     override_rows,
     style_id_ok,
     style_rows,
+    takes_directions,
     voice_map,
 )
 
@@ -211,7 +211,7 @@ class FishModule(Module):
         page.set("custom_model", "" if listed else model)
         page.set_visible("custom_model", other)
         for key in ("styles", "style_label", "style_direction", ADD_STYLE, STYLE_STATUS):
-            page.set_visible(key, is_drama_model(model))
+            page.set_visible(key, takes_directions(model))
 
     def _show_styles(self, overrides: dict[str, dict[str, str]]) -> None:
         people = self._personas()
@@ -382,7 +382,7 @@ def _directions() -> ui.Section:
     return ui.Section(
         "",
         (
-            ui.Folds("styles", "How Drama 3 acts each style", (SAVE_STYLE, REMOVE_STYLE)),
+            ui.Folds("styles", "How each style is acted", (SAVE_STYLE, REMOVE_STYLE)),
             ui.Text("style_label", "New style", placeholder="Sleepy"),
             ui.Text("style_direction", "Direction", placeholder="sleepy, mumbling", beside=True),
             ui.Button(ADD_STYLE, "Add style", beside=True),

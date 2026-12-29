@@ -28,11 +28,11 @@ Example Fish voice id: `93b713ce8b9c4509a11334da8a6b5d44`.
 
 | Model | Directions |
 | --- | --- |
-| `fish-audio/s3-pro` | Plain text. Styles are ignored. |
+| `fish-audio/s3-pro` | A `[direction]` prefix from the style table, a persona override, or directions typed on the line. |
 | `fish-audio/s3-pro-free` | Fish Audio only. S3 Pro at no cost under fair-use limits, at normal pace. Not counted by the usage meter. |
-| `fish-audio/drama-3` | A `[direction]` prefix from the style table, a persona override, or a direction typed on the line. |
+| `fish-audio/drama-3` | The same as S3 Pro. |
 
-A model id that contains `drama` uses the direction table. Any other id speaks plain text. OpenRouter and other servers take any model id. Fish Audio does not: it would serve and bill an unknown id as S3 Pro.
+Directions are free-form: write `[teasing, trying not to laugh]` at the start of a sentence, or a sound such as `[small laugh]` where it happens. A sound at the start keeps the chosen style. A model id that contains `drama` or `s3-pro` takes directions. Any other id speaks plain text. OpenRouter and other servers take any model id. Fish Audio does not: it would serve and bill an unknown id as S3 Pro.
 
 S3 Pro and Drama 3 stream PCM at 44.1 kHz unless the response names another rate. MP3 is decoded as a whole clip.
 

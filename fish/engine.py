@@ -1,4 +1,4 @@
-"""Fish Audio speech adapter: Fish's own API or an OpenAI-compatible one, and Drama directions."""
+"""Fish Audio speech adapter: Fish's own API or an OpenAI-compatible one, and directions."""
 
 from __future__ import annotations
 
@@ -61,11 +61,11 @@ from .styles import (
     bill_bytes,
     chip_styles,
     default_style_table,
-    drama_input,
+    directed_input,
     inline_markers,
-    is_drama_model,
     plain_input,
     speaking_styles,
+    takes_directions,
     voice_map,
 )
 
@@ -198,8 +198,8 @@ class FishAdapter(Adapter):
         return self._chosen(request.model)
 
     def _input(self, request: SpeechRequest) -> str:
-        if is_drama_model(self._model(request)):
-            return drama_input(
+        if takes_directions(self._model(request)):
+            return directed_input(
                 request, self.config.get("styles"), self.config.get("persona_directions")
             )
         return plain_input(request.text)
@@ -366,7 +366,7 @@ class FishAdapter(Adapter):
             paces = paces[:1]
         models = model_choices(self._service, chosen)
         languages = (LanguageInfo("en", "English"),)
-        if is_drama_model(chosen):
+        if takes_directions(chosen):
             table = self.config.get("styles")
             return Capabilities(
                 styles=chip_styles(table),
@@ -385,6 +385,6 @@ class FishAdapter(Adapter):
 
     def speaking_styles(self, *, model: str | None = None, voice: str = ""):
         chosen = self._chosen(model)
-        if not is_drama_model(chosen):
+        if not takes_directions(chosen):
             return ()
         return speaking_styles(self.config.get("styles"))

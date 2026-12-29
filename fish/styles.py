@@ -1,4 +1,4 @@
-"""Drama 3 style ids, default directions, and the text sent to the speech endpoint."""
+"""Style ids, default directions, and the text sent to the speech endpoint."""
 
 from __future__ import annotations
 
@@ -44,15 +44,27 @@ SPEAKING_STYLES: tuple[SpeakingStyle, ...] = (
 _TOKEN = re.compile(r"\[([^\[\]]*)\]")
 _STYLE_ID = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 _SPACES = re.compile(r"\s+")
+# A cue that is heard at one spot, such as [small laugh], and says nothing about the words after it.
+_SOUND = re.compile(
+    r"\b(?:laugh(?:s|ing|ter)?|chuckl(?:e|es|ing)|giggl(?:e|es|ing)|sigh(?:s|ing)?|breaths?|inhales?"
+    r"|exhales?|gasp(?:s|ing)?|sob(?:s|bing)?|sniff(?:s|les?|ling)?|cough(?:s|ing)?|yawn(?:s|ing)?"
+    r"|groan(?:s|ing)?|gulps?|hums?|clears? throat|clearing throat|pause|break)$"
+)
+_SOUND_WORDS = 3
 
 
 def is_drama_model(model: str) -> bool:
-    """True when *model* should send Drama direction prefixes."""
+    """True for Drama 3, under any id."""
     return "drama" in model.strip().lower()
 
 
+def takes_directions(model: str) -> bool:
+    """True when *model* acts out `[…]` directions: Drama 3 and S3 Pro."""
+    return is_drama_model(model) or "s3-pro" in model.strip().lower()
+
+
 def default_style_table() -> dict[str, dict[str, str]]:
-    """Starter style id → label and Drama direction."""
+    """Starter style id → label and direction."""
     return {
         style_id: {"label": label, "direction": direction}
         for style_id, label, direction in STARTER_STYLES
@@ -95,7 +107,7 @@ def chip_styles(table: object) -> tuple[StyleInfo, ...]:
 
 
 def inline_markers(table: object) -> tuple[MarkerInfo, ...]:
-    """Composer `[id]` catalog for Drama 3."""
+    """Composer `[id]` catalog for a model that takes directions."""
     rows = style_rows(table)
     return tuple(
         MarkerInfo(style_id, row["label"], MARKER_KIND_STYLE) for style_id, row in rows.items()
@@ -134,12 +146,15 @@ def direction_for(
     return text
 
 
-def drama_input(
+def directed_input(
     request: SpeechRequest,
     table: object,
     overrides: object,
 ) -> str:
-    """Fish Drama 3 `input`: keep a typed direction, else map the chosen style."""
+    """Text for a model that takes directions: a typed direction, else the chosen style.
+
+    A sound at the start is not a direction, so the style goes in front of it.
+    """
     text = request.text.strip()
     if not text:
         return ""
@@ -147,7 +162,8 @@ def drama_input(
     text = _map_style_markers(text, rows, table, overrides, request.persona_id)
     if not text:
         return ""
-    if _leading_token(text):
+    lead = _leading_token(text)
+    if lead and not _is_sound(lead):
         return text
     style = request.primary_style
     if style and style != NORMAL:
@@ -158,7 +174,7 @@ def drama_input(
 
 
 def plain_input(text: str) -> str:
-    """S3 Pro and other non-Drama models: drop every `[…]` token."""
+    """Text for any other model: drop every `[…]` token."""
     return _TOKEN.sub("", text).strip()
 
 
@@ -186,6 +202,10 @@ def _map_style_markers(
         return f"[{direction}]" if direction else ""
 
     return _SPACES.sub(" ", _TOKEN.sub(replace, text)).strip()
+
+
+def _is_sound(token: str) -> bool:
+    return len(token.split()) <= _SOUND_WORDS and _SOUND.search(token) is not None
 
 
 def _leading_token(text: str) -> str:
